@@ -65,7 +65,11 @@ def has_masked_proxy_password(proxy_str: Optional[str]) -> bool:
     return "**" in str(proxy_str).split("@")[0]
 
 
-def classify_proxy_error(exc: Exception) -> tuple[str, str]:
+def classify_proxy_error(
+    exc: Exception,
+    has_proxy: bool = True,
+    spfa_error: Optional[str] = None,
+) -> tuple[str, str]:
     """Classify a proxy check exception into a user-facing GUI status message and color."""
     parts: List[str] = []
     cur: Optional[BaseException] = exc
@@ -79,9 +83,13 @@ def classify_proxy_error(exc: Exception) -> tuple[str, str]:
     if "407" in combined or "proxy auth" in combined:
         return "Статус: ❌ Ошибка авторизации прокси (407)", "#ef4444"
     if any(tok in combined for tok in ("403", "429", "439", "security challenge", "waf")):
+        if not has_proxy:
+            return "Статус: ⚠️ Прямой IP заблокирован Avito (403/429 WAF) — нужен прокси", "#f59e0b"
         return "Статус: ⚠️ Прокси работает, но Avito заблокировал IP (403/429 WAF)", "#f59e0b"
     if "timed out" in combined or "timeout" in combined:
         return "Статус: ❌ Таймаут подключения к прокси", "#ef4444"
+    if spfa_error:
+        return "Статус: ❌ Ошибка spfa.pro / подключения (см. Журнал событий)", "#ef4444"
     return "Статус: ❌ Ошибка подключения к прокси", "#ef4444"
 
 
@@ -968,6 +976,7 @@ class AvitoGUIApp:
             except Exception as e:
                 logger.warning(f"Failed to read own_cookies.json: {e}")
 
+        self._last_spfa_error: Optional[str] = None
         if spfa_key:
             try:
                 spfa_provider = ExternalApiCookiesProvider(
@@ -984,6 +993,7 @@ class AvitoGUIApp:
                 if spfa_provider.fingerprint:
                     fingerprint = spfa_provider.fingerprint
             except Exception as e:
+                self._last_spfa_error = str(e)
                 self.log(f"⚠️ Ошибка получения cookies spfa.pro: {e}")
 
         return cookies, spfa_provider, user_agent, fingerprint
@@ -1031,7 +1041,11 @@ class AvitoGUIApp:
                     )
             except Exception as e:
                 self.log(f"Ошибка проверки прокси: {e}")
-                status_text, status_color = classify_proxy_error(e)
+                status_text, status_color = classify_proxy_error(
+                    e,
+                    has_proxy=bool(proxy),
+                    spfa_error=getattr(self, "_last_spfa_error", None),
+                )
                 self.root.after(
                     0,
                     lambda t=status_text, c=status_color: self.lbl_proxy_status.configure(

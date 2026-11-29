@@ -37,7 +37,7 @@ def test_external_cookies_provider_invalidates_cache_on_proxy_change(tmp_path):
                 "cookies": {"ft": "old_cookie"},
                 "user_agent": "OldUA",
                 "fingerprint": {"impersonate": "chrome120", "headers": {"user-agent": "OldUA"}},
-                "saved_at": 1700000000.0,
+                "saved_at": time.time(),
             }
         ),
         encoding="utf-8",
@@ -61,6 +61,25 @@ def test_external_cookies_provider_invalidates_cache_on_proxy_change(tmp_path):
     assert changed_provider.last_cookies is None
     assert changed_provider.last_id is None
 
+    # Expired (>12h) cache must be ignored too
+    cache_file.write_text(
+        json.dumps(
+            {
+                "id": "sess_expired",
+                "proxy": "u1:p1@1.1.1.1:8000",
+                "cookies": {"ft": "expired_cookie"},
+                "saved_at": time.time() - (13 * 3600),
+            }
+        ),
+        encoding="utf-8",
+    )
+    expired_provider = ExternalApiCookiesProvider(
+        api_key="k1",
+        proxy="u1:p1@1.1.1.1:8000",
+        storage_path=str(cache_file),
+    )
+    assert expired_provider.last_cookies is None
+
 
 def test_external_cookies_unblock_waits_updates_and_falls_back(monkeypatch, tmp_path):
     cache_file = tmp_path / "cookies_external.json"
@@ -73,6 +92,7 @@ def test_external_cookies_unblock_waits_updates_and_falls_back(monkeypatch, tmp_
         def __init__(self, status_code, data=None):
             self.status_code = status_code
             self._data = data or {}
+            self.text = json.dumps(self._data)
 
         def raise_for_status(self):
             if self.status_code >= 400:
@@ -90,16 +110,16 @@ def test_external_cookies_unblock_waits_updates_and_falls_back(monkeypatch, tmp_
     provider.last_cookies = {"ft": "v1"}
     provider.user_agent = "UA_1"
 
-    # 1. Async 202 triggers sleep without losing session
+    # 1. Async 202 always sleeps (even if results holds current pre-unblock snapshot)
     def post_202(url, json=None, timeout=120):
         calls.append((url, json))
-        return DummyResp(202, {"status": "pending"})
+        return DummyResp(202, {"success": True, "results": {"id": "id_1", "cookies": {"ft": "v1"}}})
 
     monkeypatch.setattr(requests, "post", post_202)
     c1, ua1 = provider.unblock_or_refresh()
     assert c1 == {"ft": "v1"}
     assert ua1 == "UA_1"
-    assert sleeps == [5.0]
+    assert sleeps == [6.0]
 
     # 2. Expired session (404) falls back to purchasing new cookies with normalized proxy
     def post_404_then_buy(url, json=None, timeout=120):
@@ -114,8 +134,8 @@ def test_external_cookies_unblock_waits_updates_and_falls_back(monkeypatch, tmp_
                     "id": "id_2",
                     "cookies": {"ft": "v2"},
                     "fingerprint": {
-                        "impersonate": "chrome120",
-                        "headers": {"user-agent": "Mozilla/5.0 Desktop"},
+                        "impersonate": "chrome131_android",
+                        "headers": {"user-agent": "Mozilla/5.0 (Linux; Android 14 Mobile)"},
                     },
                 },
             },
@@ -124,10 +144,46 @@ def test_external_cookies_unblock_waits_updates_and_falls_back(monkeypatch, tmp_
     monkeypatch.setattr(requests, "post", post_404_then_buy)
     c2, ua2 = provider.unblock_or_refresh()
     assert c2 == {"ft": "v2"}
-    assert ua2 == "Mozilla/5.0 Desktop"
+    assert ua2 == "Mozilla/5.0 (Linux; Android 14 Mobile)"
     assert provider.last_id == "id_2"
     saved = json.loads(cache_file.read_text(encoding="utf-8"))
     assert saved["proxy"] == "u:p@1.2.3.4:8000"
+
+
+def test_external_cookies_no_proxy_uses_desktop_cookies_endpoint(monkeypatch, tmp_path):
+    class DummyResp:
+        def __init__(self, status_code, data):
+            self.status_code = status_code
+            self._data = data
+            self.text = ""
+
+        def json(self):
+            return self._data
+
+    seen_urls = []
+
+    def post_desktop(url, json=None, timeout=120):
+        seen_urls.append((url, json))
+        if url.endswith("/api/cookies/"):
+            return DummyResp(
+                200,
+                {
+                    "success": True,
+                    "results": {
+                        "id": 99,
+                        "cookies": {"as": "desk_as", "_csrf": "desk_csrf"},
+                        "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                    },
+                },
+            )
+        return DummyResp(400, {"success": False, "message": "proxy required"})
+
+    monkeypatch.setattr(requests, "post", post_desktop)
+    provider = ExternalApiCookiesProvider(api_key="k1", proxy=None, storage_path=str(tmp_path / "np.json"))
+    cookies, ua = provider.get_cookies()
+    assert seen_urls == [("https://spfa.pro/api/cookies/", {"api_key": "k1", "full_format": False})]
+    assert cookies == {"as": "desk_as", "_csrf": "desk_csrf"}
+    assert ua == "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
 
 
 def test_extract_cookies_bundle_flat_and_nested():
@@ -230,3 +286,40 @@ def test_gui_proxy_diagnostics_helpers():
 
     msg_conn, color_conn = classify_proxy_error(RuntimeError("Failed to connect to mproxy.site port 23915"))
     assert "Ошибка подключения" in msg_conn and color_conn == "#ef4444"
+
+    msg_direct_waf, color_dw = classify_proxy_error(
+        RuntimeError("Avito security challenge/block detected (status 403)"),
+        has_proxy=False,
+    )
+    assert "Прямой IP" in msg_direct_waf and "403/429 WAF" in msg_direct_waf and color_dw == "#f59e0b"
+
+    msg_spfa, color_spfa = classify_proxy_error(
+        RuntimeError("Socket error"),
+        has_proxy=False,
+        spfa_error="SPFA HTTP 403: Нет свободных прокси",
+    )
+    assert "spfa.pro" in msg_spfa and color_spfa == "#ef4444"
+
+
+def test_sync_transport_403_preserves_cause_for_proxy_classifier(monkeypatch, tmp_path):
+    from avito_sdk.http import SyncHttpTransport
+
+    transport = SyncHttpTransport(max_retries=1)
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+
+    class FakeSession:
+        cookies = {}
+
+        def request(self, **kwargs):
+            return SimpleNamespace(status_code=403, text="Forbidden", raise_for_status=lambda: None)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(transport, "_get_thread_session", lambda: FakeSession())
+
+    with pytest.raises(RuntimeError) as exc_info:
+        transport.request("GET", "https://www.avito.ru/rossiya")
+
+    msg, color = classify_proxy_error(exc_info.value, has_proxy=True)
+    assert "403/429 WAF" in msg and color == "#f59e0b"

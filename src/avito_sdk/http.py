@@ -395,6 +395,9 @@ class SyncHttpTransport:
                     and any(kw in resp.text.lower() for kw in ("доступ ограничен", "проверка безопасности", "smartcaptcha"))
                 )
                 if is_waf_challenge:
+                    last_error = RuntimeError(
+                        f"Avito security challenge/block detected (status {resp.status_code}) on {url}"
+                    )
                     logger.warning(f"Avito security challenge/block detected (status {resp.status_code}) on {url}")
                     if self.proxy_change_url and allow_rotation:
                         self.rotate_proxy_ip()
@@ -416,6 +419,9 @@ class SyncHttpTransport:
                         time.sleep(delay)
                     continue
                 elif resp.status_code == 403:
+                    last_error = RuntimeError(
+                        f"Avito security challenge/block detected (status 403) on {url}"
+                    )
                     if not allow_rotation:
                         return resp
                     # Transient 403 rate burst: pause briefly and retry without rotating mobile proxy
@@ -688,6 +694,9 @@ class AsyncHttpTransport:
                     and any(kw in resp.text.lower() for kw in ("проблема с ip", "доступ ограничен", "проверка безопасности"))
                 )
                 if is_blocked:
+                    last_error = RuntimeError(
+                        f"Async Avito security challenge/block detected (status {resp.status_code}) on {url}"
+                    )
                     logger.warning(f"Async Avito security challenge/block detected (status {resp.status_code}) on {url}")
                     if self.proxy_change_url:
                         await self.rotate_proxy_ip()

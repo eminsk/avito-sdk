@@ -162,6 +162,8 @@ class ExternalApiCookiesProvider:
         self.user_agent: Optional[str] = None
         self.fingerprint: Optional[Dict[str, Any]] = None
         self.last_saved_at: Optional[float] = None
+        self._unblock_attempts: int = 0
+        self._ttl_seconds: float = 12 * 3600
         self._load_from_disk()
 
     def _apply_results(self, data: Dict[str, Any], saved_at: Optional[float] = None) -> None:
@@ -190,15 +192,44 @@ class ExternalApiCookiesProvider:
         import time
         import requests
 
-        resp = requests.post(
-            f"{self.API_URL}/cookies/mobile/",
-            json={"api_key": self.api_key, "mobile": True, "proxy": self.proxy},
-            timeout=120,
-        )
-        resp.raise_for_status()
+        self._unblock_attempts = 0
+
+        def _extract_error(response: Any) -> str:
+            try:
+                body = response.json()
+                if isinstance(body, dict):
+                    return str(body.get("message") or body.get("error") or body)
+            except Exception:
+                pass
+            return (getattr(response, "text", "") or "").strip()[:200] or f"HTTP {response.status_code}"
+
+        if self.proxy:
+            resp = requests.post(
+                f"{self.API_URL}/cookies/mobile/",
+                json={"api_key": self.api_key, "proxy": self.proxy},
+                timeout=120,
+            )
+        else:
+            # Per https://spfa.pro/api/docs/: /api/cookies/ works without user proxy,
+            # whereas /api/cookies/mobile/ requires proxy (user@host:port) and returns 400 without it.
+            resp = requests.post(
+                f"{self.API_URL}/cookies/",
+                json={"api_key": self.api_key, "full_format": False},
+                timeout=120,
+            )
+            if resp.status_code in (404, 405):
+                resp = requests.post(
+                    f"{self.API_URL}/cookies/mobile/",
+                    json={"api_key": self.api_key, "mobile": True, "proxy": None},
+                    timeout=120,
+                )
+
+        if resp.status_code >= 400:
+            raise RuntimeError(f"SPFA HTTP {resp.status_code}: {_extract_error(resp)}")
+
         payload = resp.json()
         if not payload.get("success"):
-            detail = payload.get("error") or payload.get("message") or payload
+            detail = payload.get("message") or payload.get("error") or payload
             raise RuntimeError(f"SPFA cookies service returned success=false: {detail}")
         data = payload.get("results", {}) or {}
         self.last_cookies = {}
@@ -210,26 +241,38 @@ class ExternalApiCookiesProvider:
         import time
         import requests
 
-        if not self.last_id:
+        if not self.last_id or self._unblock_attempts >= 2:
             return self.purchase_new_cookies()
+
+        req_json: Dict[str, Any] = {"id": self.last_id, "api_key": self.api_key}
+        if self.proxy:
+            req_json["proxy"] = self.proxy
+
         try:
             res = requests.post(
                 f"{self.API_URL}/unblock/",
-                json={"id": self.last_id, "api_key": self.api_key, "proxy": self.proxy},
+                json=req_json,
                 timeout=120,
             )
             if res.status_code in (200, 202, 409):
+                self._unblock_attempts += 1
                 try:
                     payload = res.json()
                 except Exception:
                     payload = {}
                 results = payload.get("results") if isinstance(payload, dict) else None
-                if isinstance(results, dict) and results.get("cookies"):
+                has_new_cookies = isinstance(results, dict) and bool(results.get("cookies"))
+                if has_new_cookies:
                     self._apply_results(results, saved_at=time.time())
-                    return self.last_cookies or {}, self.user_agent
 
-                wait_sec = 8.0 if res.status_code == 409 else (5.0 if res.status_code == 202 else 3.0)
-                time.sleep(wait_sec)
+                # Per SPFA docs: 202 means queued asynchronously and returns current cached cookies,
+                # so wait before retrying Avito; only 200 with fresh results skips waiting.
+                if res.status_code == 409:
+                    time.sleep(8.0)
+                elif res.status_code == 202:
+                    time.sleep(6.0)
+                elif not has_new_cookies:
+                    time.sleep(3.0)
                 return self.last_cookies or {}, self.user_agent
         except Exception as exc:
             logger.warning(f"SPFA unblock request failed ({exc}); purchasing new cookies...")
@@ -272,6 +315,7 @@ class ExternalApiCookiesProvider:
 
     def _load_from_disk(self) -> None:
         import json
+        import time
 
         if not self.storage_path.exists():
             return
@@ -287,11 +331,15 @@ class ExternalApiCookiesProvider:
                     self.proxy,
                 )
                 return
+            saved_at = data.get("saved_at")
+            if isinstance(saved_at, (int, float)) and (time.time() - float(saved_at)) > self._ttl_seconds:
+                logger.info("SPFA cached cookies exceeded 12h lifetime; ignoring expired cache.")
+                return
             self.last_id = data.get("id")
             self.last_cookies = data.get("cookies")
             self.user_agent = data.get("user_agent")
             self.fingerprint = data.get("fingerprint")
-            self.last_saved_at = data.get("saved_at")
+            self.last_saved_at = saved_at
         except Exception:
             pass
 
