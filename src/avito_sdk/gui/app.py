@@ -65,10 +65,50 @@ def has_masked_proxy_password(proxy_str: Optional[str]) -> bool:
     return "**" in str(proxy_str).split("@")[0]
 
 
+DEFAULT_PROXY_CHECK_URL = "https://www.avito.ru/all/bytovaya_tehnika?q=smartmi"
+
+
+def pick_proxy_check_url(urls_text: Optional[str] = None) -> str:
+    """Pick a real search/catalog URL for proxy verification instead of bare /rossiya rubricator."""
+    if urls_text:
+        for line in str(urls_text).splitlines():
+            candidate = line.strip()
+            if not candidate or "avito.ru" not in candidate:
+                continue
+            stripped = candidate.rstrip("/").lower()
+            if stripped in ("https://www.avito.ru", "https://m.avito.ru", "https://www.avito.ru/rossiya", "https://m.avito.ru/rossiya"):
+                continue
+            return candidate
+    return DEFAULT_PROXY_CHECK_URL
+
+
+def resolve_gui_proxy_context(
+    proxy_str: Optional[str],
+    proxies_text: Optional[str],
+    spfa_key: Optional[str],
+) -> tuple[Optional[str], bool, Optional[str]]:
+    """Resolve primary proxy, masked-password flag, and safe SPFA key without sending masked credentials."""
+    from avito_sdk.proxy_pool import parse_proxy_list
+
+    clean_proxy = (proxy_str or "").strip() or None
+    pool_lines = [line.strip() for line in (proxies_text or "").splitlines() if line.strip()]
+    pool_list = parse_proxy_list(proxies_text or "")
+    first_proxy = clean_proxy or (pool_list[0] if pool_list else None)
+    has_masked = has_masked_proxy_password(clean_proxy) or any(
+        has_masked_proxy_password(line) for line in pool_lines
+    )
+    clean_spfa = (spfa_key or "").strip() or None
+    effective_spfa = (
+        None if (clean_spfa and first_proxy and has_masked_proxy_password(first_proxy)) else clean_spfa
+    )
+    return first_proxy, has_masked, effective_spfa
+
+
 def classify_proxy_error(
     exc: Exception,
     has_proxy: bool = True,
     spfa_error: Optional[str] = None,
+    masked_password: bool = False,
 ) -> tuple[str, str]:
     """Classify a proxy check exception into a user-facing GUI status message and color."""
     parts: List[str] = []
@@ -81,6 +121,8 @@ def classify_proxy_error(
     combined = " ".join(parts).lower()
 
     if "407" in combined or "proxy auth" in combined:
+        if masked_password:
+            return "Статус: ❌ Ошибка авторизации прокси (407 — замените '**' на реальный пароль)", "#ef4444"
         return "Статус: ❌ Ошибка авторизации прокси (407)", "#ef4444"
     if any(tok in combined for tok in ("403", "429", "439", "security challenge", "waf")):
         if not has_proxy:
@@ -1017,21 +1059,24 @@ class AvitoGUIApp:
         proxies_text = self.txt_proxies.get("1.0", "end").strip() if hasattr(self, "txt_proxies") else ""
         proxy_change = self.ent_proxy_change.get().strip()
         spfa_key = self.ent_spfa_key.get().strip()
-        if has_masked_proxy_password(proxy) or any(
-            has_masked_proxy_password(line.strip()) for line in proxies_text.splitlines() if line.strip()
-        ):
+        urls_text = self.txt_urls.get("1.0", "end").strip() if hasattr(self, "txt_urls") else ""
+        check_url = pick_proxy_check_url(urls_text)
+        first_proxy, has_masked, effective_spfa_key = resolve_gui_proxy_context(
+            proxy, proxies_text, spfa_key
+        )
+        if has_masked:
             self.log("⚠️ Внимание: в строке прокси обнаружена маска '**' — убедитесь, что вставлен реальный пароль.")
         self.lbl_proxy_status.configure(text="Статус: Проверка соединения...", text_color="#f59e0b")
 
         def _run():
+            client = None
             try:
                 t0 = time.time()
                 from avito_sdk.proxy_pool import parse_proxy_list
 
                 pool_list = parse_proxy_list(proxies_text)
-                first_proxy = proxy or (pool_list[0] if pool_list else None)
                 cookies, _spfa, user_agent, fingerprint = self._load_cookies_bundle(
-                    first_proxy, spfa_key or None
+                    first_proxy, effective_spfa_key
                 )
                 retries = min(len(pool_list), 5) if len(pool_list) > 1 else (2 if proxy_change else 1)
                 client = AvitoClient(
@@ -1043,16 +1088,15 @@ class AvitoGUIApp:
                     fingerprint=fingerprint,
                     max_retries=retries,
                 )
-                res = client.scrape_page_items("https://www.avito.ru/rossiya")
+                res = client.scrape_page_items(check_url)
                 dt = int((time.time() - t0) * 1000)
                 pool_info = (
                     f" [пул: {client.transport.proxy_pool.healthy_count()}/{len(client.transport.proxy_pool)}]"
                     if client.transport.has_proxy_pool
                     else ""
                 )
-                client.close()
                 if res:
-                    self.log(f"Проверка прокси успешна! Ответ за {dt} мс, карточек получено: {len(res)}{pool_info}")
+                    self.log(f"Проверка прокси успешна ({check_url[:55]})! Ответ за {dt} мс, карточек получено: {len(res)}{pool_info}")
                     self.root.after(
                         0,
                         lambda: self.lbl_proxy_status.configure(
@@ -1060,11 +1104,11 @@ class AvitoGUIApp:
                         ),
                     )
                 else:
-                    self.log(f"Прокси отвечает, но Авито вернул 0 карточек (возможно, 429 WAF — нужен мобильный прокси или ключ spfa.pro).{pool_info}")
+                    self.log(f"Ответ 200 OK получен ({check_url[:55]}), но Авито вернул 0 карточек (возможно, пустая выдача или 429 WAF).{pool_info}")
                     self.root.after(
                         0,
                         lambda: self.lbl_proxy_status.configure(
-                            text=f"Статус: ⚠️ 0 карточек / 429 WAF ({dt} мс){pool_info}", text_color="#f59e0b"
+                            text=f"Статус: ⚠️ Страница открылась, но 0 карточек ({dt} мс){pool_info}", text_color="#f59e0b"
                         ),
                     )
             except Exception as e:
@@ -1073,6 +1117,7 @@ class AvitoGUIApp:
                     e,
                     has_proxy=bool(proxy or proxies_text),
                     spfa_error=getattr(self, "_last_spfa_error", None),
+                    masked_password=has_masked,
                 )
                 self.root.after(
                     0,
@@ -1080,6 +1125,12 @@ class AvitoGUIApp:
                         text=t, text_color=c
                     ),
                 )
+            finally:
+                if client is not None:
+                    try:
+                        client.close()
+                    except Exception:
+                        pass
 
         threading.Thread(target=_run, daemon=True).start()
 
@@ -1181,11 +1232,16 @@ class AvitoGUIApp:
         spfa_provider = None
 
         try:
-            if has_masked_proxy_password(self.config.proxy_string):
+            first_proxy, has_masked, effective_spfa_key = resolve_gui_proxy_context(
+                self.config.proxy_string,
+                self.config.proxies_text,
+                self.config.spfa_api_key,
+            )
+            if has_masked:
                 self.log("⚠️ Внимание: в строке прокси обнаружена маска '**' — убедитесь, что указан реальный пароль без звёздочек.")
             cookies, spfa_provider, user_agent, fingerprint = self._load_cookies_bundle(
-                self.config.proxy_string or None,
-                self.config.spfa_api_key or None,
+                first_proxy,
+                effective_spfa_key,
             )
             client = AvitoClient(
                 proxy=self.config.proxy_string or None,

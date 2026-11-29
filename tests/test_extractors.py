@@ -294,3 +294,146 @@ def test_extract_all_embedded_states_multiple_candidates():
     assert items[0].price == 75000
 
 
+def test_extract_screenfeed_layout_with_empty_all_items():
+    """Avito screenLayout Beduin SSR leaves allItems={} empty and puts snippets under screenFeed.items."""
+    payload = {
+        "search": {
+            "allItems": {},
+            "screenLayout": {
+                "screenContent": {
+                    "main": {
+                        "params": {
+                            "screenFeed": {
+                                "items": [
+                                    {
+                                        "elementType": "advBanner",
+                                        "advBanner": {"bannerCode": "ads_direct_top"},
+                                    },
+                                    {
+                                        "elementType": "itemSnippet",
+                                        "itemSnippet": {
+                                            "analytics": {"categoryId": 21, "itemId": 8423243103},
+                                            "gallery": {
+                                                "elements": [
+                                                    {
+                                                        "elementType": "image",
+                                                        "image": {
+                                                            "140x140": "https://img.avito.st/small.jpg",
+                                                            "678x678": "https://img.avito.st/large.jpg",
+                                                        },
+                                                    }
+                                                ]
+                                            },
+                                            "item": {
+                                                "title": "Smartmi Humidifier 3",
+                                                "description": "Увлажнитель воздуха Smartmi",
+                                                "priceDetailed": {"value": 12500, "string": "12 500 ₽"},
+                                                "urlPath": "/moskva/bytovaya_tehnika/smartmi_8423243103",
+                                                "isReserved": True,
+                                            },
+                                        },
+                                    },
+                                ]
+                            }
+                        }
+                    }
+                }
+            },
+        }
+    }
+
+    items = extract_catalog_items(payload)
+    assert len(items) == 1
+    assert items[0].id == 8423243103
+    assert items[0].title == "Smartmi Humidifier 3"
+    assert items[0].price == 12500
+    assert items[0].url == "https://www.avito.ru/moskva/bytovaya_tehnika/smartmi_8423243103"
+    assert items[0].images == ["https://img.avito.st/large.jpg"]
+    assert items[0].category_id == 21
+    assert items[0].is_reserved is True
+
+
+def test_serp_grid_html_fallback_without_data_item_id(tmp_path):
+    """HTML fallback should extract ads cleanly from serpGridFeed markup even without data-item-id attributes."""
+    from unittest.mock import patch
+    from avito_sdk.client import AvitoClient
+
+    html_page = """
+    <html><body>
+      <div data-marker="serpGridFeed">
+        <div class="card">
+          <a data-marker="snippetTitle" href="/moskva/bytovaya_tehnika/smartmi_987654321?context=abc">
+            Мойка воздуха Smartmi
+          </a>
+          <span data-marker="snippetPriceValue">8 900 ₽</span>
+        </div>
+      </div>
+    </body></html>
+    """
+    client = AvitoClient(tracker_db=tmp_path / "serp.db")
+    with patch.object(client.transport, "fetch_html", return_value=html_page):
+        items = client.scrape_page_items("https://www.avito.ru/all/bytovaya_tehnika?q=smartmi")
+    client.close()
+
+    assert len(items) == 1
+    assert items[0].id == 987654321
+    assert items[0].title == "Мойка воздуха Smartmi"
+    assert items[0].price == 8900
+    assert items[0].url.startswith("https://www.avito.ru/moskva/bytovaya_tehnika/smartmi_987654321")
+
+
+def test_screenfeed_preserves_snippet_price_and_async_client_parity(tmp_path):
+    """Ensure inner item None values never clobber snippet fields and AsyncAvitoClient matches sync parsing."""
+    import asyncio
+    from avito_sdk.async_client import AsyncAvitoClient
+
+    raw = {
+        "elementType": "itemSnippet",
+        "itemSnippet": {
+            "analytics": {"itemId": 777111222},
+            "price": {"current": "14 900 ₽"},
+            "onClick": {"action": {"uri": "/moskva/tovary/gadget_777111222"}},
+            "item": {"title": "Smartmi Air Purifier", "price": None, "uri": ""},
+        },
+    }
+    parsed = parse_raw_item(raw)
+    assert parsed is not None
+    assert parsed.id == 777111222
+    assert parsed.price == 14900
+    assert parsed.url == "https://www.avito.ru/moskva/tovary/gadget_777111222"
+
+    html_page = """
+    <html><body>
+      <div data-marker="serpGridFeed">
+        <div class="card">
+          <a data-marker="snippetTitle" href="/moskva/bytovaya_tehnika/smartmi_987654321">Мойка Smartmi</a>
+          <span data-marker="snippetPriceValue">8 900 ₽</span>
+        </div>
+      </div>
+    </body></html>
+    """
+
+    async def _run():
+        ac = AsyncAvitoClient(tracker_db=tmp_path / "async_serp.db")
+
+        async def ok_html(url):
+            return html_page
+
+        ac.transport.fetch_html = ok_html
+        async_items = await ac.scrape_page_items("https://www.avito.ru/all/bytovaya_tehnika?q=smartmi")
+        assert len(async_items) == 1
+        assert async_items[0].id == 987654321
+        assert async_items[0].price == 8900
+
+        async def waf_html(url):
+            return "<html><title>Доступ ограничен: проблема с IP</title></html>"
+
+        ac.transport.fetch_html = waf_html
+        with pytest.raises(RuntimeError, match="security challenge/block"):
+            await ac.scrape_page_items("https://www.avito.ru/all/bytovaya_tehnika?q=smartmi")
+        await ac.close()
+
+    import pytest
+    asyncio.run(_run())
+
+

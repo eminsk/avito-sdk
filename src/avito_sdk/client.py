@@ -720,56 +720,8 @@ class AvitoClient:
             if items:
                 return items
 
-        # Fallback to HTML elements
-        items: List[Item] = []
-        for el in soup.select('[data-marker="item"], [data-marker*="snippet"], [data-marker*="serp"], div[data-item-id]'):
-            item_id_str = el.get("data-item-id") or el.get("id")
-            if not item_id_str and el.get("href"):
-                import re
-                m = re.search(r'_(\d+)(?:\?|$)', el.get("href", ""))
-                if m:
-                    item_id_str = m.group(1)
-            if not item_id_str:
-                continue
-            item_id = safe_int(item_id_str, default=0)
-            if not item_id:
-                continue
-
-            title_el = el.select_one('[data-marker="item-title"], [data-marker="snippetTitle"]') or el.select_one("h3")
-            title = title_el.get_text(strip=True) if title_el else ""
-
-            price_el = el.select_one('[data-marker="item-price"], [data-marker="snippetPrice"], [data-marker="snippetPriceValue"]') or el.select_one('[itemprop="price"]')
-            price = safe_int(price_el.get_text(), default=0) if price_el else 0
-
-            url_el = el.select_one('a[data-marker="item-title"], a[data-marker="snippetTitle"]') or el.select_one('a[itemprop="url"]')
-            if not url_el and el.name == "a":
-                url_el = el
-            link = url_el.get("href") if url_el else ""
-            if link:
-                if link.startswith("/"):
-                    link = f"https://www.avito.ru{link}"
-                elif not link.startswith("http"):
-                    link = f"https://www.avito.ru/{link}"
-                elif link.startswith("https://m.avito.ru/"):
-                    link = link.replace("https://m.avito.ru/", "https://www.avito.ru/")
-                elif link.startswith("http://m.avito.ru/"):
-                    link = link.replace("http://m.avito.ru/", "https://www.avito.ru/")
-            else:
-                link = build_item_web_url(item_id)
-
-            seller_name = extract_seller_name({}, html_text=str(el))
-
-            items.append(
-                Item(
-                    id=item_id,
-                    title=title,
-                    price=price,
-                    url=link,
-                    seller_name=seller_name,
-                )
-            )
-
-        return items
+        from avito_sdk.extractors import extract_items_from_soup
+        return extract_items_from_soup(soup)
 
     def get_item(self, item_id: int) -> Item:
         """

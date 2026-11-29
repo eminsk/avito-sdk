@@ -393,40 +393,123 @@ def extract_all_embedded_states(soup: BeautifulSoup) -> List[Dict[str, Any]]:
     return states
 
 
+def _score_embedded_candidate(d: Dict[str, Any]) -> int:
+    score = 0
+    if any(d.get(k) for k in ("catalog", "items", "allItems")):
+        score += 10
+    res = d.get("result")
+    if isinstance(res, dict):
+        if any(res.get(k) for k in ("catalog", "items", "allItems")):
+            score += 10
+        elif "items" in str(res):
+            score += 2
+    search = d.get("search")
+    if isinstance(search, dict):
+        score += 5
+        if any(search.get(k) for k in ("catalog", "items", "allItems")):
+            score += 10
+        screen_items = nested_get(
+            search, "screenLayout", "screenContent", "main", "params", "screenFeed", "items"
+        )
+        if isinstance(screen_items, list) and screen_items:
+            score += 12
+    screen_items_root = nested_get(
+        d, "screenLayout", "screenContent", "main", "params", "screenFeed", "items"
+    )
+    if isinstance(screen_items_root, list) and screen_items_root:
+        score += 12
+    return score
+
+
 def extract_embedded_state(soup: BeautifulSoup) -> Optional[Dict[str, Any]]:
     """Extract window.__initialData__ or JSON state scripts from HTML with catalog prioritization."""
     candidates = extract_all_embedded_states(soup)
     if not candidates:
         return None
 
-    def _score_candidate(d: Dict[str, Any]) -> int:
-        score = 0
-        if any(k in d for k in ("catalog", "items", "allItems")):
-            score += 10
-        res = d.get("result")
-        if isinstance(res, dict):
-            if any(k in res for k in ("catalog", "items", "allItems")):
-                score += 10
-            elif "items" in str(res):
-                score += 2
-        if "search" in d:
-            score += 5
-        return score
-
-    candidates.sort(key=_score_candidate, reverse=True)
+    candidates.sort(key=_score_embedded_candidate, reverse=True)
     return candidates[0]
 
 
+def _pick_first_text(val: Any) -> Optional[str]:
+    """Extract readable text from strings or nested Beduin text objects."""
+    if isinstance(val, str):
+        cleaned = val.strip()
+        return cleaned if cleaned else None
+    if isinstance(val, dict):
+        for key in ("text", "title", "value", "string", "current", "name", "formatted", "label"):
+            inner = val.get(key)
+            if isinstance(inner, str) and inner.strip():
+                return inner.strip()
+    return None
+
+
+def _pick_best_image_url(img_map: Dict[str, Any]) -> Optional[str]:
+    if not img_map:
+        return None
+
+    def _calc_dim(k: str) -> int:
+        parts = str(k).lower().split("x")
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            return int(parts[0]) * int(parts[1])
+        return 0
+
+    best_key = max(img_map.keys(), key=_calc_dim)
+    best = img_map.get(best_key)
+    return best if isinstance(best, str) else None
+
+
+def _extract_nested_uri(obj: Any) -> Optional[str]:
+    if not isinstance(obj, dict):
+        return None
+    for key in ("urlPath", "uri", "link", "href", "url"):
+        val = obj.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    for nested_key in ("onClick", "action"):
+        sub = obj.get(nested_key)
+        if isinstance(sub, dict):
+            found = _extract_nested_uri(sub)
+            if found:
+                return found
+    return None
+
+
 def parse_raw_item(raw: Dict[str, Any]) -> Optional[Item]:
-    """Parse a single raw JSON dictionary from Avito API into an Item dataclass."""
+    """Parse a single raw JSON dictionary from Avito classic or screenFeed API into an Item dataclass."""
     if not isinstance(raw, dict):
         return None
 
-    # Handle mobile wrapper {"type": "item", "value": {...}}
-    if "value" in raw and isinstance(raw["value"], dict):
+    # Ignore advertising banners inside screenFeed
+    if "advBanner" in raw and "itemSnippet" not in raw:
+        return None
+
+    # Handle Beduin screenFeed itemSnippet wrapper without clobbering non-empty snippet keys
+    analytics: Dict[str, Any] = {}
+    inner_item: Dict[str, Any] = {}
+    if isinstance(raw.get("itemSnippet"), dict):
+        snippet = raw["itemSnippet"]
+        analytics = snippet.get("analytics") if isinstance(snippet.get("analytics"), dict) else {}
+        inner_item = snippet.get("item") if isinstance(snippet.get("item"), dict) else {}
+        merged = dict(snippet)
+        merged.update({k: v for k, v in inner_item.items() if v is not None and v != ""})
+        raw = merged
+    elif "value" in raw and isinstance(raw["value"], dict):
+        # Handle mobile wrapper {"type": "item", "value": {...}}
         raw = raw["value"]
 
-    item_id_val = raw.get("id")
+    url_path = _extract_nested_uri(raw) or _extract_nested_uri(inner_item) or ""
+
+    item_id_val = (
+        raw.get("id")
+        or raw.get("itemId")
+        or analytics.get("itemId")
+        or inner_item.get("id")
+    )
+    if (isinstance(item_id_val, bool) or item_id_val is None) and isinstance(url_path, str):
+        id_match = re.search(r"_(\d+)(?:\?|$|/)", url_path)
+        if id_match:
+            item_id_val = id_match.group(1)
     if isinstance(item_id_val, bool) or item_id_val is None:
         return None
     item_id = safe_int(item_id_val, default=0)
@@ -434,23 +517,40 @@ def parse_raw_item(raw: Dict[str, Any]) -> Optional[Item]:
         return None
 
     # Title & Price
-    title = raw.get("title") or ""
-    price_detailed = raw.get("priceDetailed") or {}
+    title = (
+        _pick_first_text(raw.get("title"))
+        or _pick_first_text(inner_item.get("title"))
+        or _pick_first_text(raw.get("name"))
+        or ""
+    )
+    price_detailed = raw.get("priceDetailed") or inner_item.get("priceDetailed") or {}
+    raw_price = (
+        raw.get("price")
+        if raw.get("price") is not None
+        else (inner_item.get("price") if inner_item.get("price") is not None else raw.get("priceInfo"))
+    )
     price = 0
+    price_str: Optional[str] = None
     if isinstance(price_detailed, dict) and price_detailed.get("value") is not None:
         price = safe_int(price_detailed.get("value"), default=0)
-    elif isinstance(raw.get("price"), (int, float, str)):
-        price = safe_int(raw["price"], default=0)
-    elif isinstance(raw.get("price"), dict):
-        cur = raw["price"].get("current") or raw["price"].get("value") or ""
+        price_str = _pick_first_text(price_detailed.get("string"))
+    elif isinstance(raw_price, (int, float, str)):
+        price = safe_int(raw_price, default=0)
+        if isinstance(raw_price, str) and raw_price.strip():
+            price_str = raw_price.strip()
+    elif isinstance(raw_price, dict):
+        cur = (
+            raw_price.get("value")
+            or raw_price.get("current")
+            or raw_price.get("text")
+            or raw_price.get("string")
+            or raw_price.get("formatted")
+            or ""
+        )
         price = safe_int(cur, default=0)
-
-    price_str = price_detailed.get("string") if isinstance(price_detailed, dict) else (
-        raw.get("price", {}).get("current") if isinstance(raw.get("price"), dict) else None
-    )
+        price_str = _pick_first_text(raw_price)
 
     # URL path (desktop urlPath or mobile uri) exactly as in parser_avito
-    url_path = raw.get("urlPath") or raw.get("uri") or ""
     url_path_clean = url_path.split("?")[0].strip() if isinstance(url_path, str) else ""
     if url_path_clean.startswith("http://") or url_path_clean.startswith("https://"):
         full_url = url_path_clean
@@ -463,7 +563,11 @@ def parse_raw_item(raw: Dict[str, Any]) -> Optional[Item]:
     # Category & Location
     cat = raw.get("category") or {}
     cat_name = cat.get("name") if isinstance(cat, dict) else None
-    cat_id = cat.get("id") or raw.get("categoryId") if isinstance(cat, dict) else raw.get("categoryId")
+    cat_id = (
+        (cat.get("id") if isinstance(cat, dict) else None)
+        or raw.get("categoryId")
+        or analytics.get("categoryId")
+    )
 
     loc = raw.get("location") or {}
     loc_name = loc.get("name") if isinstance(loc, dict) else None
@@ -472,17 +576,26 @@ def parse_raw_item(raw: Dict[str, Any]) -> Optional[Item]:
     formatted_addr = (
         addr.get("formattedAddress")
         or addr.get("locationName")
+        or (addr.get("name") if isinstance(addr, dict) else None)
         if isinstance(addr, dict)
-        else None
+        else (str(addr).strip() if isinstance(addr, str) and addr.strip() else None)
     )
+    if not loc_name and formatted_addr:
+        loc_name = str(formatted_addr).split(",")[0].strip()
 
-    # Images (desktop gallery/images or mobile galleryItems)
+    # Images (desktop gallery/images, mobile galleryItems, or Beduin gallery.elements)
     images: List[str] = []
     gallery = raw.get("gallery") or {}
     if isinstance(gallery, dict):
         for img_url in (gallery.get("image_urls") or gallery.get("image_large_urls") or []):
             if isinstance(img_url, str):
                 images.append(img_url)
+        if not images and isinstance(gallery.get("elements"), list):
+            for el in gallery["elements"]:
+                if isinstance(el, dict) and isinstance(el.get("image"), dict):
+                    best = _pick_best_image_url(el["image"])
+                    if best:
+                        images.append(best)
     if not images and isinstance(raw.get("galleryItems"), list):
         for g in raw["galleryItems"]:
             val = g.get("value", {}) if isinstance(g, dict) else {}
@@ -491,18 +604,16 @@ def parse_raw_item(raw: Dict[str, Any]) -> Optional[Item]:
                 if isinstance(best, str):
                     images.append(best)
     if not images and isinstance(raw.get("images"), list):
-        def _calc_dim(k: str) -> int:
-            parts = str(k).split("x")
-            if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
-                return int(parts[0]) * int(parts[1])
-            return 0
-
         for img in raw["images"]:
             if isinstance(img, dict) and img:
-                best_key = max(img.keys(), key=_calc_dim)
-                best = img.get(best_key)
-                if isinstance(best, str):
+                best = _pick_best_image_url(img)
+                if best:
                     images.append(best)
+
+    # Fallback title to description if title wasn't populated separately in screenFeed
+    description = raw.get("description") or inner_item.get("description")
+    if not title and isinstance(description, str) and description.strip():
+        title = description.strip().splitlines()[0][:120]
 
     # Promotion & Reserve detection
     is_promo = bool(raw.get("isPromotion", False))
@@ -545,7 +656,7 @@ def parse_raw_item(raw: Dict[str, Any]) -> Optional[Item]:
         seller_id=seller_id,
         seller_name=seller_name,
         url=full_url,
-        description=raw.get("description"),
+        description=description,
         params=raw.get("params") or {},
         category_name=cat_name,
         category_id=cat_id if isinstance(cat_id, int) else None,
@@ -569,35 +680,114 @@ def extract_catalog_items(payload: Any) -> List[Item]:
         return []
 
     result = payload.get("result")
-    search_cand = payload.get("search") if isinstance(payload, dict) else None
+    search_cand = payload.get("search")
     candidates = [
         payload.get("catalog"),
         result.get("catalog") if isinstance(result, dict) else None,
         search_cand.get("catalog") if isinstance(search_cand, dict) else None,
+        nested_get(search_cand, "screenLayout", "screenContent", "main", "params", "screenFeed"),
+        nested_get(result, "screenLayout", "screenContent", "main", "params", "screenFeed"),
+        nested_get(payload, "screenLayout", "screenContent", "main", "params", "screenFeed"),
         search_cand,
         result,
         payload,
     ]
 
-    items_list: List[Any] = []
     for cand in candidates:
-        if isinstance(cand, dict):
-            if isinstance(cand.get("items"), list):
-                items_list = cand["items"]
-                break
-            if isinstance(cand.get("allItems"), dict):
-                items_list = list(cand["allItems"].values())
-                break
-            if isinstance(cand.get("allItems"), list):
-                items_list = cand["allItems"]
-                break
+        if not isinstance(cand, dict):
+            continue
+        raw_entries: List[Any] = []
+        if isinstance(cand.get("items"), list) and cand["items"]:
+            raw_entries = cand["items"]
+        elif isinstance(cand.get("allItems"), dict) and cand["allItems"]:
+            raw_entries = list(cand["allItems"].values())
+        elif isinstance(cand.get("allItems"), list) and cand["allItems"]:
+            raw_entries = cand["allItems"]
 
-    parsed_items: List[Item] = []
-    for raw in items_list:
-        if isinstance(raw, dict):
-            item = parse_raw_item(raw)
-            if item:
-                parsed_items.append(item)
+        if raw_entries:
+            parsed = [item for raw in raw_entries if isinstance(raw, dict) and (item := parse_raw_item(raw)) is not None]
+            if parsed:
+                return parsed
 
-    return parsed_items
+    return []
+
+
+def extract_items_from_soup(soup: BeautifulSoup) -> List[Item]:
+    """Extract listing items from HTML DOM cards across classic and serpGridFeed layouts."""
+    items: List[Item] = []
+    seen_ids = set()
+    candidates = soup.select('[data-marker="item"], div[data-item-id]')
+    if not candidates:
+        for title_el in soup.select('a[data-marker="snippetTitle"], a[data-marker="item-title"]'):
+            parent = title_el.find_parent(
+                lambda tag: tag.name in ("div", "article", "li")
+                and (
+                    tag.get("data-item-id")
+                    or tag.select_one(
+                        '[data-marker="snippetPrice"], [data-marker="snippetPriceValue"], [data-marker="item-price"]'
+                    )
+                )
+            )
+            candidates.append(parent or title_el)
+
+    for el in candidates:
+        item_id_str = el.get("data-item-id") or el.get("id")
+        if not item_id_str:
+            href_el = el if el.name == "a" else el.select_one('a[href*="_"]')
+            href_val = href_el.get("href", "") if href_el else ""
+            m = re.search(r"_(\d+)(?:\?|$|/)", href_val)
+            if m:
+                item_id_str = m.group(1)
+        if not item_id_str:
+            continue
+        item_id = safe_int(item_id_str, default=0)
+        if not item_id or item_id in seen_ids:
+            continue
+        seen_ids.add(item_id)
+
+        title_el = (
+            el
+            if el.name == "a" and el.get("data-marker") in ("item-title", "snippetTitle")
+            else (el.select_one('[data-marker="item-title"], [data-marker="snippetTitle"]') or el.select_one("h3"))
+        )
+        title = title_el.get_text(strip=True) if title_el else ""
+
+        price_el = (
+            el.select_one(
+                '[data-marker="item-price"], [data-marker="snippetPrice"], [data-marker="snippetPriceValue"]'
+            )
+            or el.select_one('[itemprop="price"]')
+        )
+        price = safe_int(price_el.get_text(), default=0) if price_el else 0
+
+        url_el = (
+            el
+            if el.name == "a"
+            else (el.select_one('a[data-marker="item-title"], a[data-marker="snippetTitle"]') or el.select_one('a[itemprop="url"]'))
+        )
+        link = url_el.get("href") if url_el else ""
+        if link:
+            if link.startswith("/"):
+                link = f"https://www.avito.ru{link}"
+            elif not link.startswith("http"):
+                link = f"https://www.avito.ru/{link}"
+            elif link.startswith("https://m.avito.ru/"):
+                link = link.replace("https://m.avito.ru/", "https://www.avito.ru/")
+            elif link.startswith("http://m.avito.ru/"):
+                link = link.replace("http://m.avito.ru/", "https://www.avito.ru/")
+        else:
+            link = f"https://www.avito.ru/item_{item_id}"
+
+        seller_name = extract_seller_name({}, html_text=str(el))
+        items.append(
+            Item(
+                id=item_id,
+                title=title,
+                price=price,
+                url=link,
+                seller_name=seller_name,
+            )
+        )
+
+    return items
 

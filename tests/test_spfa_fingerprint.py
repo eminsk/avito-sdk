@@ -15,7 +15,13 @@ from avito_sdk.cookies import (
     extract_cookies_bundle,
     normalize_spfa_proxy,
 )
-from avito_sdk.gui.app import classify_proxy_error, has_masked_proxy_password
+from avito_sdk.gui.app import (
+    DEFAULT_PROXY_CHECK_URL,
+    classify_proxy_error,
+    has_masked_proxy_password,
+    pick_proxy_check_url,
+    resolve_gui_proxy_context,
+)
 
 
 def test_normalize_spfa_proxy_formats():
@@ -323,3 +329,25 @@ def test_sync_transport_403_preserves_cause_for_proxy_classifier(monkeypatch, tm
 
     msg, color = classify_proxy_error(exc_info.value, has_proxy=True)
     assert "403/429 WAF" in msg and color == "#f59e0b"
+
+    msg_masked, color_masked = classify_proxy_error(
+        RuntimeError("CONNECT tunnel failed, response 407"),
+        has_proxy=True,
+        masked_password=True,
+    )
+    assert "407" in msg_masked and "**" in msg_masked and color_masked == "#ef4444"
+
+    assert pick_proxy_check_url("https://www.avito.ru/rossiya\nhttps://www.avito.ru/moskva?q=laptop") == "https://www.avito.ru/moskva?q=laptop"
+    assert pick_proxy_check_url("https://www.avito.ru/rossiya") == DEFAULT_PROXY_CHECK_URL
+    assert pick_proxy_check_url("") == DEFAULT_PROXY_CHECK_URL
+
+    # Masked proxy must suppress SPFA request; valid pool fallback or unmasked proxy keeps SPFA key
+    fp1, masked1, spfa1 = resolve_gui_proxy_context("BYF9AB:VUM4UFYzS**J2@mproxy.site:23915", "", "real_spfa_key")
+    assert fp1 == "BYF9AB:VUM4UFYzS**J2@mproxy.site:23915"
+    assert masked1 is True
+    assert spfa1 is None
+
+    fp2, masked2, spfa2 = resolve_gui_proxy_context("", "u1:p1@1.1.1.1:8000\nu2:p2@2.2.2.2:8000", "real_spfa_key")
+    assert fp2 == "http://u1:p1@1.1.1.1:8000"
+    assert masked2 is False
+    assert spfa2 == "real_spfa_key"

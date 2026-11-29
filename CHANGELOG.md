@@ -13,6 +13,10 @@
 - **Сквозная раздельная маршрутизация Avito и Telegram (`proxy_notifier` / `tg_proxy`)**:
   - Исправлен проброс `cfg.proxy_notifier` (и `tg_proxy`) из `config.toml` в `TelegramNotifier` при инициализации через `AvitoClient.from_config()`.
   - Добавлены аргументы `--proxies` и `--tg-proxy` в CLI (`search`, `bot`, `item`, `mcp`), переменные `AVITO_PROXIES` и `AVITO_TG_PROXY` в MCP-сервере и проброс `tg_proxy` в `AvitoTelegramBot` (включая `getUpdates`).
+- **Поддержка новой SSR-выдачи Авито `screenFeed` / `serpGridFeed` и точная проверка прокси в GUI**:
+  - `extract_catalog_items()` и `parse_raw_item()` теперь извлекают объявления из нового Beduin-формата `search.screenLayout.screenContent.main.params.screenFeed.items` (`itemSnippet`) даже при пустом `allItems`, а единый HTML-парсер (`extract_items_from_soup`) поддерживает как `[data-marker="item"]`, так и `serpGridFeed` (`snippetTitle` / `snippetPriceValue`) в sync/async клиентах.
+  - Кнопка «Проверить прокси» проверяет реальный поисковый/каталожный URL вместо корневого рубрикатора `/rossiya`, корректно закрывает HTTP-клиент при сбоях, пропускает лишний запрос к `spfa.pro` при маскированном пароле `**` и сразу сообщает о `407` + необходимости заменить `**`.
+  - В `SyncHttpTransport` / `AsyncHttpTransport` добавлен мягкий межинтервальный pacing для повторных запросов с прямого IP без задержки первого запроса.
 
 ## [0.4.8] - 2026-11-29
 

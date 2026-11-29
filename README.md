@@ -13,7 +13,7 @@
 [![Скачивания PyPI](https://img.shields.io/pypi/dm/avito-sdk.svg?style=flat&logo=pypi)](https://pypi.org/project/avito-sdk/)
 [![Python](https://img.shields.io/badge/python-3.8%20--%203.16+%20%7C%20PyPy%20%7C%20No--GIL-3776AB.svg?style=flat&logo=python&logoColor=white)](https://pypi.org/project/avito-sdk/)
 [![uv](https://img.shields.io/badge/uv-package%20manager-DE5FE9.svg?style=flat)](https://github.com/astral-sh/uv)
-[![Тесты](https://img.shields.io/badge/pytest-101%20passed-2ea44f.svg?style=flat&logo=pytest&logoColor=white)](https://github.com/eminsk/avito-sdk/tree/main/tests)
+[![Тесты](https://img.shields.io/badge/pytest-104%20passed-2ea44f.svg?style=flat&logo=pytest&logoColor=white)](https://github.com/eminsk/avito-sdk/tree/main/tests)
 [![Desktop GUI](https://img.shields.io/badge/Desktop%20GUI-Windows%20.exe%20%7C%20CustomTkinter-blueviolet.svg?style=flat)](https://github.com/eminsk/avito-sdk#desktop-gui)
 [![MCP](https://img.shields.io/badge/MCP-3%20инструмента%20JSON--RPC%202.0-00C853.svg?style=flat)](https://github.com/eminsk/avito-sdk#mcp-server-for-ai-agents)
 [![Telegram Канал](https://img.shields.io/badge/Telegram_Канал-@avito__sdk__pro-26A5E4?style=flat&logo=telegram&logoColor=white)](https://t.me/avito_sdk_pro)
@@ -129,6 +129,7 @@ conda install -c conda-forge avito-sdk
   - По умолчанию `curl_cffi` автоматически использует и ротирует нативные iOS Safari профили (`safari172_ios`, `safari180_ios`, `safari184_ios`, `safari260_ios`) без перетирания `User-Agent`, `sec-ch-ua*` и `Accept-Language` (передаётся только `Referer`), что заметно снижает частоту `429`/`439`.
   - Добавлен `ProxyPool` (`proxies=...` / `--proxies` / поле пула в GUI / `config.toml`) с LRU-распределением, интервалом `>= 4` сек на каждый IP, экспоненциальным cooldown при `403`/`429`/`439` и мгновенным failover-повтором через другой здоровый прокси.
   - Проброшен раздельный прокси для Telegram (`proxy_notifier` / `tg_proxy`) в `AvitoClient.from_config()`, CLI (`--tg-proxy`), `AvitoTelegramBot` (включая `getUpdates`) и MCP-сервер (`AVITO_TG_PROXY`).
+  - Добавлена поддержка новой SSR-выдачи Авито (`screenFeed` / `itemSnippet` и `serpGridFeed` в едином парсере для sync/async клиентов), мягкий межинтервальный pacing для прямого IP без прокси, а кнопка «Проверить прокси» проверяет реальный поисковый каталог и сразу распознаёт замаскированный `**` пароль перед обращением к `spfa.pro`.
 - 🔧 **Полная синхронизация со спецификацией `spfa.pro/api/docs` и точные статусы WAF (`v0.4.8`)**: при пустом поле прокси запрашивается эндпоинт `/api/cookies/` (без `400` от `/cookies/mobile/`), соблюдается асинхронное ожидание очереди `202` в `/api/unblock/`, введён 12-часовой TTL для кэша cookies и исправлена передача причины `403/429 WAF` в диагностике кнопки «Проверить прокси».
 - 🛠️ **Исправление работы `spfa.pro` + серверных прокси и диагностика GUI (`v0.4.7`)**: сохранение реального `fingerprint` (`impersonate`, `headers`, `user-agent`) от `spfa.pro` в `SyncHttpTransport`/`AvitoClient`/GUI, отмена принудительной подмены `www.avito.ru` → `m.avito.ru` при активном отпечатке, автоматический сброс кэша `cookies_external.json` при смене прокси, корректное ожидание `/api/unblock/`, устранение 9-кратных повторов на статическом прокси и понятная расшифровка `407` / `403 WAF` / таймаутов в кнопке «Проверить прокси».
 - 🇷🇺 **Полная русскоязычная документация и релизы (`v0.4.6`)**: переведены на русский язык основной `README.md`, карточка пакета на PyPI, описания репозитория и примечания к релизам для максимального удобства разработчиков из РФ/СНГ; обновлены прямые ссылки на логотип и скриншоты GUI.
@@ -469,7 +470,7 @@ avito-mcp --proxy "http://user:pass@ip:port" --proxy-change-url "https://..."
 uv run --with pytest pytest -v
 ```
 
-**101 автотест** успешно проходят на всех актуальных версиях Python (CPython 3.8–3.16, No-GIL 3.13t–3.16t, PyPy 3.8–3.12).
+**104 автотеста** успешно проходят на всех актуальных версиях Python (CPython 3.8–3.16, No-GIL 3.13t–3.16t, PyPy 3.8–3.12).
 
 ---
 

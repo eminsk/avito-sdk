@@ -410,6 +410,30 @@ class _TransportBase:
             return build_native_impersonate_headers(accept_html=False, referer="https://m.avito.ru/")
         return get_random_mobile_headers(accept_html=False, profile="ios")
 
+    def _compute_pacing_wait(self, now: float, last_ts: float) -> float:
+        """Compute delay before the next outbound request when not using multi-proxy Pool."""
+        if self.has_proxy_pool:
+            return 0.0
+        if not self.proxy:
+            if last_ts <= 0:
+                return 0.0
+            min_gap = (
+                max(0.0, float(self._proxy_min_interval))
+                if self._proxy_min_interval is not None
+                else 1.5 + random.uniform(0.15, 0.55)
+            )
+            return max(0.0, min_gap - (now - last_ts))
+
+        if self._proxy_min_interval is not None:
+            min_gap = max(0.0, float(self._proxy_min_interval)) + random.uniform(0.05, 0.20)
+        elif "PyPy" in sys.version:
+            min_gap = 0.45 + random.uniform(0.08, 0.22)
+        elif not getattr(sys, "_is_gil_enabled", lambda: True)():
+            min_gap = 0.40 + random.uniform(0.05, 0.20)
+        else:
+            min_gap = 0.35 + random.uniform(0.05, 0.15)
+        return max(0.0, min_gap - (now - last_ts))
+
 
 class SyncHttpTransport(_TransportBase):
     """Synchronous HTTP transport with Safari iOS TLS impersonation, ProxyPool, and mobile rotation."""
@@ -638,29 +662,18 @@ class SyncHttpTransport(_TransportBase):
 
     def _apply_adaptive_pacing(self) -> None:
         """
-        Rate controller for single-proxy / mobile-modem transport:
-        guarantees outbound requests from parallel threads are staggered cleanly.
+        Rate controller for single-proxy / direct-IP / mobile-modem transport:
+        guarantees outbound requests are staggered cleanly without stalling the first call.
         (Multi-proxy pools pace per individual proxy inside ProxyPool.acquire_sync.)
         """
-        if not self.proxy or self.has_proxy_pool:
+        if self.has_proxy_pool:
             return
 
         with self._pacing_lock:
             now = time.monotonic()
-            elapsed = now - self._last_request_ts
-
-            if self._proxy_min_interval is not None:
-                min_gap = max(0.0, float(self._proxy_min_interval)) + random.uniform(0.05, 0.20)
-            elif "PyPy" in sys.version:
-                min_gap = 0.45 + random.uniform(0.08, 0.22)
-            elif not getattr(sys, "_is_gil_enabled", lambda: True)():
-                min_gap = 0.40 + random.uniform(0.05, 0.20)
-            else:
-                min_gap = 0.35 + random.uniform(0.05, 0.15)
-
-            if elapsed < min_gap:
-                time.sleep(min_gap - elapsed)
-
+            wait = self._compute_pacing_wait(now, self._last_request_ts)
+            if wait > 0:
+                time.sleep(wait)
             self._last_request_ts = time.monotonic()
 
     def request(
@@ -874,6 +887,8 @@ class AsyncHttpTransport(_TransportBase):
         )
         self._session = None
         self._pool_sessions: Dict[str, Any] = {}
+        self._last_request_ts = 0.0
+        self._async_pacing_lock = None
 
     def apply_fingerprint(
         self,
@@ -999,6 +1014,21 @@ class AsyncHttpTransport(_TransportBase):
             logger.warning(f"Failed to rotate mobile proxy IP: {err}")
             return False
 
+    async def _apply_adaptive_pacing_async(self) -> None:
+        """Async rate controller mirroring SyncHttpTransport pacing for direct IP and single proxies."""
+        if self.has_proxy_pool:
+            return
+        import asyncio
+
+        if self._async_pacing_lock is None:
+            self._async_pacing_lock = asyncio.Lock()
+        async with self._async_pacing_lock:
+            now = time.monotonic()
+            wait = self._compute_pacing_wait(now, self._last_request_ts)
+            if wait > 0:
+                await asyncio.sleep(wait)
+            self._last_request_ts = time.monotonic()
+
     async def request(
         self,
         method: str,
@@ -1021,6 +1051,7 @@ class AsyncHttpTransport(_TransportBase):
                 session = await self._get_session_for_slot(slot)
             else:
                 session = await self._get_session()
+                await self._apply_adaptive_pacing_async()
 
             if self.cookies and hasattr(session, "cookies"):
                 session.cookies.update(self.cookies)

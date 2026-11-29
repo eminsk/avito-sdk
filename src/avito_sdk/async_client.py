@@ -157,9 +157,12 @@ class AsyncAvitoClient:
     async def scrape_page_items(self, url: str) -> List[Item]:
         """Fetch and extract items from a single page URL asynchronously."""
         html_text = await self.transport.fetch_html(url)
-        if "такой страницы не существует" in html_text.lower() or "страница не найдена" in html_text.lower():
+        lower_html = html_text.lower()
+        if "такой страницы не существует" in lower_html or "страница не найдена" in lower_html:
             logger.warning(f"Async: Avito page not found (404 Not Found): {url}")
             return []
+        if any(kw in lower_html for kw in ("проблема с ip", "доступ ограничен", "smartcaptcha")):
+            raise RuntimeError(f"Async Avito security challenge/block page on {url}")
 
         soup = BeautifulSoup(html_text, "html.parser")
         for state in extract_all_embedded_states(soup):
@@ -173,40 +176,8 @@ class AsyncAvitoClient:
             if items:
                 return items
 
-        # Fallback to HTML elements
-        items: List[Item] = []
-        for el in soup.select('[data-marker="item"]'):
-            item_id_str = el.get("data-item-id") or el.get("id")
-            if not item_id_str:
-                continue
-            item_id = safe_int(item_id_str, default=0)
-            if not item_id:
-                continue
-
-            title_el = el.select_one('[data-marker="item-title"]') or el.select_one("h3")
-            title = title_el.get_text(strip=True) if title_el else ""
-
-            price_el = el.select_one('[data-marker="item-price"]') or el.select_one('[itemprop="price"]')
-            price = safe_int(price_el.get_text(), default=0) if price_el else 0
-
-            url_el = el.select_one('a[data-marker="item-title"]') or el.select_one('a[itemprop="url"]')
-            link = url_el.get("href") if url_el else ""
-            if link and link.startswith("/"):
-                link = f"https://www.avito.ru{link}"
-
-            seller_name = extract_seller_name({}, html_text=str(el))
-
-            items.append(
-                Item(
-                    id=item_id,
-                    title=title,
-                    price=price,
-                    url=link,
-                    seller_name=seller_name,
-                )
-            )
-
-        return items
+        from avito_sdk.extractors import extract_items_from_soup
+        return extract_items_from_soup(soup)
 
     async def get_item(self, item_id: int) -> Item:
         """Fetch full details for an item by ID asynchronously."""
