@@ -7,6 +7,7 @@
 </p>
 
 [![Релиз](https://img.shields.io/badge/релиз-v0.4.9-0969da.svg?style=flat&logo=github)](https://github.com/eminsk/avito-sdk/releases/tag/v0.4.9)
+[![Документация RU/EN](https://img.shields.io/badge/Документация-RU_%2F_EN-00f0ff.svg?style=flat&logo=readthedocs&logoColor=white)](https://eminsk.github.io/avito-sdk.html)
 [![Glama MCP Server](https://glama.ai/mcp/servers/eminsk/avito-sdk/badges/score.svg)](https://glama.ai/mcp/servers/eminsk/avito-sdk)
 [![Бесплатный тест прокси 3 часа](https://img.shields.io/badge/Прокси_без_VPN-Тест_3_часа_бесплатно-00C853?style=flat&logo=cloudflare&logoColor=white)](https://mobileproxy.rent/user.html?free&p=279117)
 [![PyPI](https://img.shields.io/pypi/v/avito-sdk.svg?style=flat&logo=pypi&color=blue)](https://pypi.org/project/avito-sdk/)
@@ -39,15 +40,15 @@
 ## 🚀 Ключевые возможности
 
 - 🖥️ **Современный настольный интерфейс (`Avito SDK Pro` Desktop GUI)**: Тёмное приложение на `CustomTkinter` с живой лентой карточек, бейджами снижения цен (`📉`), кнопками быстрого перехода на Авито, проверкой прокси в 1 клик и выгрузкой в Excel.
-- 📦 **Автономный Windows `.exe` дистрибутив**: Запускается в 1 клик на Windows 10/11 без установки Python, виртуальных окружений и браузера Chromium (весит ~28 МБ со встроенным `curl_cffi` Safari iOS / Chrome TLS).
+- 📦 **Автономный Windows `.exe` дистрибутив**: Запускается в 1 клик на Windows 10/11 без установки Python, виртуальных окружений и браузера Chromium (весит ~29.8 МБ со встроенным `curl_cffi` Safari iOS / Chrome TLS).
 - 🌐 **Гибкая работа с любыми прокси и пулами (`ProxyPool`)**: Поддержка серверных пулов IPv4/SOCKS5 (LRU-распределение, интервал `>= 4` сек на IP, экспоненциальный cooldown и мгновенный failover при `403/429/439`), экономных Pay-As-You-Go пулов по мегабайтам (AstroProxy, Asocks), автообновления cookies через `spfa.pro` и выделенных 4G/LTE-модемов (`MobileProxy.rent`).
 - ⚡ **Синхронный и Асинхронный движок**: `AsyncAvitoClient` для высоконагруженных Telegram-ботов (Aiogram 3, FastAPI, aiohttp) и `AvitoClient` для простых скриптов и многопоточного сбора.
 - 📉 **Трекинг изменения цен (`PriceTracker`)**: Фиксация истории цен в SQLite, автоматический расчёт скидок и падений цены (`price_drop`) с мгновенной отправкой алертов в Telegram.
 - 👤 **Данные продавца и контакты**: Извлечение имени продавца (`seller_name`), ID/slug профиля или магазина (`seller_id`) и опциональное получение телефона через `ParsePhone` (`spfa.pro`).
 - 📋 **Глубокий сбор характеристик и описаний**: Извлечение всех параметров («О помещении», площадь, этаж, характеристики авто и электроники) и полного многострочного текста описания из сценариев Beduin, Mobile API и Schema.org.
-- 🛡️ **Защита от блокировок (Нативный Safari iOS / Chrome TLS)**: Автоматическая ротация нативных iOS Safari профилей `curl_cffi` (`safari172_ios`, `safari180_ios`, `safari184_ios`, `safari260_ios`) без перетирания `User-Agent`/`Accept-Language` поверх TLS-отпечатка, с прозрачным фолбэком на `httpx` / `requests`.
+- 🛡️ **Защита от блокировок (Нативный Safari iOS / Chrome TLS)**: Автоматическая ротация нативных iOS Safari профилей `curl_cffi` (`safari172_ios`, `safari180_ios`, `safari184_ios`, `safari260_ios`, `safari270_ios`) без перетирания `User-Agent`/`Accept-Language` поверх TLS-отпечатка, с прозрачным фолбэком на `httpx` / `requests`.
 - 📊 **Экспорт во все популярные форматы**: Стилизованный Excel (`.xlsx` с автошириной колонок и кликабельными ссылками), CSV (UTF-8), JSON, JSONL, а также Pandas / Polars `DataFrame`.
-- 🤖 **Интерактивный Telegram-бот (`AvitoTelegramBot`) & CLI**: Управление парсингом прямо из Telegram-чата (`/search`, `/proxy`, `/workers`, живой прогресс-бар и автовыгрузка `.xlsx`) и готовые консольные команды `avito-sdk` / `avito-parser`.
+- 🤖 **Интерактивный Telegram-бот (`AvitoTelegramBot`) & CLI**: Управление парсингом прямо из Telegram-чата (`/search`, `/proxy`, `/proxies`, `/tg_proxy`, `/workers`, живой прогресс-бар и автовыгрузка `.xlsx`) и готовые консольные команды `avito-sdk` / `avito-parser`.
 - 🔌 **Нативный MCP-сервер (`avito-mcp`)**: Готовая интеграция по стандарту Model Context Protocol JSON-RPC 2.0 для AI-агентов (Antigravity, Claude Desktop, Cursor, Windsurf).
 - 🐍 **Универсальная совместимость**: CPython 3.8 – 3.16+, Free-Threaded No-GIL (3.13t – 3.16t) и PyPy (3.8 – 3.12).
 
@@ -461,7 +462,7 @@ avito-mcp --proxy "http://user:pass@ip:port" --proxy-change-url "https://..."
 
 | Параметр | Обычные десктопные парсеры | **Avito SDK Pro (`avito-sdk`)** |
 | :--- | :---: | :---: |
-| Графический интерфейс | ⚠️ Тяжёлый Flet / Chromium (требует много RAM) | ✅ Лёгкий **CustomTkinter** GUI + автономный `.exe` (~28 МБ) |
+| Графический интерфейс | ⚠️ Тяжёлый Flet / Chromium (требует много RAM) | ✅ Лёгкий **CustomTkinter** GUI + автономный `.exe` (~29.8 МБ) |
 | Сетевой движок | ⚠️ Требует браузер или внешний сайт `spfa.pro` | ✅ Чистый HTTP + **Safari iOS / Chrome TLS (`curl_cffi`)**, 100% автономность |
 | Работа с пулом серверных прокси | ⚠️ Один прокси / без cooldown | ✅ **`ProxyPool`** (LRU, `>=4с`/IP, cooldown на `403/429/439`, failover) |
 | Запуск на сервере / VPS (1 ГБ RAM) | ⚠️ Часто падает с OOM-ошибкой или требует Xvfb | ✅ Потребляет ~30–40 МБ RAM из коробки |
