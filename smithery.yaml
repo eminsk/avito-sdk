@@ -9,5 +9,9 @@ startCommand:
   environmentVariables:
     AVITO_PROXY:
       description: "Optional proxy URL (e.g. http://user:pass@ip:port)"
+    AVITO_PROXIES:
+      description: "Optional comma/newline-separated proxy pool or path to .txt proxy list"
     AVITO_PROXY_CHANGE_URL:
       description: "Optional URL to trigger mobile proxy IP rotation"
+    AVITO_TG_PROXY:
+      description: "Optional separate proxy URL for Telegram notifications"

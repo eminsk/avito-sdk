@@ -51,12 +51,28 @@ class AsyncAvitoClient:
         max_retries: int = 3,
         tracker_db: Optional[Union[str, Path]] = "avito_prices.db",
         enable_tracking: bool = True,
+        proxies: Optional[Union[str, Path, list]] = None,
+        proxy_min_interval: Optional[float] = None,
+        proxy_cooldown: float = 60.0,
+        impersonate: str = "auto",
+        user_agent: Optional[str] = None,
+        fingerprint: Optional[dict] = None,
+        mobileproxy_key: Optional[str] = None,
+        cookies: Optional[dict] = None,
     ):
         self.transport = AsyncHttpTransport(
             proxy=proxy,
+            proxies=proxies,
             proxy_change_url=proxy_change_url,
+            mobileproxy_key=mobileproxy_key,
+            proxy_min_interval=proxy_min_interval,
+            proxy_cooldown=proxy_cooldown,
+            cookies=cookies,
             timeout=timeout,
             max_retries=max_retries,
+            impersonate=impersonate,
+            user_agent=user_agent,
+            fingerprint=fingerprint,
         )
         self.tracker = PriceTracker(db_path=tracker_db) if (enable_tracking and tracker_db) else None
         if not any(isinstance(h, logging.FileHandler) for h in logger.handlers):

@@ -87,19 +87,23 @@ class AvitoMCPServer:
     def __init__(
         self,
         proxy: Optional[str] = None,
+        proxies: Optional[Any] = None,
         proxy_change_url: Optional[str] = None,
         tracker_db: str = "avito_prices.db",
         tg_token: Optional[str] = None,
         tg_chat_id: Optional[str] = None,
+        tg_proxy: Optional[str] = None,
         workers: int = 2,
         client: Optional[AvitoClient] = None,
         **kwargs,
     ):
         self.proxy = proxy or os.environ.get("AVITO_PROXY")
+        self.proxies = proxies or os.environ.get("AVITO_PROXIES")
         self.proxy_change_url = proxy_change_url or os.environ.get("AVITO_PROXY_CHANGE_URL")
         self.tracker_db = tracker_db or os.environ.get("AVITO_TRACKER_DB", "avito_prices.db")
         self.tg_token = tg_token or os.environ.get("AVITO_TG_TOKEN")
         self.tg_chat_id = tg_chat_id or os.environ.get("AVITO_TG_CHAT_ID")
+        self.tg_proxy = tg_proxy or os.environ.get("AVITO_TG_PROXY")
         self.workers = workers
         self._client = client
 
@@ -108,10 +112,12 @@ class AvitoMCPServer:
         if self._client is None:
             self._client = AvitoClient(
                 proxy=self.proxy,
+                proxies=self.proxies,
                 proxy_change_url=self.proxy_change_url,
                 tracker_db=self.tracker_db,
                 tg_token=self.tg_token,
                 tg_chat_id=self.tg_chat_id,
+                tg_proxy=self.tg_proxy,
             )
         return self._client
 
@@ -258,20 +264,24 @@ def main_mcp(argv=None) -> int:
     import argparse
 
     parser = argparse.ArgumentParser(description="Start Avito SDK Model Context Protocol (MCP) Server over stdio")
-    parser.add_argument("--proxy", default=None, help="Mobile proxy URL")
+    parser.add_argument("--proxy", default=None, help="Mobile/server proxy URL")
+    parser.add_argument("--proxies", default=None, help="Comma/newline-separated proxy pool or path to .txt proxy list")
     parser.add_argument("--proxy-change-url", default=None, help="Mobile proxy IP rotation URL")
     parser.add_argument("--db", default="avito_prices.db", help="Path to SQLite price tracker database")
     parser.add_argument("--tg-token", default=None, help="Telegram Bot Token")
     parser.add_argument("--tg-chat-id", default=None, help="Telegram Channel/Chat ID")
+    parser.add_argument("--tg-proxy", default=None, help="Separate proxy for Telegram API requests")
     parser.add_argument("--workers", type=int, default=4, help="Parallel worker threads")
     args = parser.parse_args(argv)
 
     server = AvitoMCPServer(
         proxy=args.proxy,
+        proxies=args.proxies,
         proxy_change_url=args.proxy_change_url,
         tracker_db=args.db,
         tg_token=args.tg_token,
         tg_chat_id=args.tg_chat_id,
+        tg_proxy=args.tg_proxy,
         workers=args.workers,
     )
     server.run_stdio()

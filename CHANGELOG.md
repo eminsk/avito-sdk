@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.4.9] - 2026-11-29
+
+### Добавлено и улучшено
+- **Нативная TLS-имперсонация Safari iOS и чистые заголовки (`curl_cffi`)**:
+  - `SyncHttpTransport` и `AsyncHttpTransport` по умолчанию (`impersonate="auto"`) автоматически выбирают и ротируют нативные iOS Safari профили (`safari172_ios`, `safari180_ios`, `safari184_ios`, `safari260_ios` и др. из `SAFARI_IOS_PROFILES`).
+  - Устранён рассинхрон между десктопным `impersonate="chrome"` и мобильными заголовками; при использовании `curl_cffi` больше не перетираются `User-Agent`, `sec-ch-ua*` и `Accept-Language` (передаются только контекстный `Referer` и `Accept` для JSON-карточек), что снижает риск 429/439 от WAF Авито.
+- **Пул прокси (`ProxyPool`) с per-proxy pacing, WAF cooldown и failover-ретраями**:
+  - Добавлен потокобезопасный и asyncio-совместимый `ProxyPool` (`parse_proxy_list` для списков, многострочного текста и `.txt`-файлов во всех 6 форматах).
+  - Реализованы LRU-балансировка нагрузки, автоматический интервал `>= 4.0` сек на каждый IP для пулов серверных/статических прокси, экспоненциальный cooldown при `403`/`429`/`439`/сетевых сбоях и мгновенный повтор запроса через другой здоровый прокси с изолированной HTTP-сессией.
+  - Масштабирование `AvitoClient.sanitize_workers()` под количество прокси в пуле и интеграция пула во вкладку «🌐 Прокси» Desktop GUI.
+- **Сквозная раздельная маршрутизация Avito и Telegram (`proxy_notifier` / `tg_proxy`)**:
+  - Исправлен проброс `cfg.proxy_notifier` (и `tg_proxy`) из `config.toml` в `TelegramNotifier` при инициализации через `AvitoClient.from_config()`.
+  - Добавлены аргументы `--proxies` и `--tg-proxy` в CLI (`search`, `bot`, `item`, `mcp`), переменные `AVITO_PROXIES` и `AVITO_TG_PROXY` в MCP-сервере и проброс `tg_proxy` в `AvitoTelegramBot` (включая `getUpdates`).
+
 ## [0.4.8] - 2026-11-29
 
 ### Исправлено и улучшено (по официальной документации spfa.pro/api/docs)

@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 import time
-from typing import TYPE_CHECKING, Any, Generator, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Generator, List, Optional, Sequence, Union
 
 if TYPE_CHECKING:
     from avito_sdk.config import AvitoConfig
@@ -69,6 +69,10 @@ class AvitoClient:
         modems_count: int = 1,
         user_agent: Optional[str] = None,
         fingerprint: Optional[dict] = None,
+        proxies: Optional[Union[str, Path, Sequence[str]]] = None,
+        proxy_min_interval: Optional[float] = None,
+        proxy_cooldown: float = 60.0,
+        tg_proxy: Optional[str] = None,
         **kwargs,
     ):
         from avito_sdk.vk import VKNotifier
@@ -76,20 +80,23 @@ class AvitoClient:
         self.modems_count = max(1, int(modems_count))
         self.transport = SyncHttpTransport(
             proxy=proxy,
+            proxies=proxies,
             proxy_change_url=proxy_change_url,
             mobileproxy_key=mobileproxy_key,
+            proxy_min_interval=proxy_min_interval,
+            proxy_cooldown=proxy_cooldown,
             cookies=cookies,
             timeout=timeout,
             max_retries=max_retries,
             user_agent=user_agent,
             fingerprint=fingerprint,
-            impersonate=kwargs.get("impersonate", "chrome"),
+            impersonate=kwargs.get("impersonate", "auto"),
         )
         self.tracker = PriceTracker(db_path=tracker_db) if (enable_tracking and tracker_db) else None
         if telegram_notifier is not None:
             self.notifier: Optional[TelegramNotifier] = telegram_notifier
         elif tg_token and tg_chat_id:
-            self.notifier = TelegramNotifier(bot_token=tg_token, chat_id=tg_chat_id)
+            self.notifier = TelegramNotifier(bot_token=tg_token, chat_id=tg_chat_id, proxy=tg_proxy)
         else:
             self.notifier = None
 
@@ -111,7 +118,13 @@ class AvitoClient:
         return re.sub(r'://([^:\s]{1,3})[^:\s]*:([^@\s]+)@', r'://\1***:***@', self.transport.proxy)
 
     def _audit_proxy_status(self) -> None:
-        if self.transport.proxy and self.transport.proxy_change_url:
+        if self.transport.has_proxy_pool:
+            logger.info(
+                f"[ProxyAudit] [OK] Proxy pool active ({len(self.transport.proxy_pool)} proxies, "
+                f"per-proxy min_interval={self.transport.proxy_pool.min_interval:.1f}s, "
+                f"TLS={self.transport.impersonate})."
+            )
+        elif self.transport.proxy and self.transport.proxy_change_url:
             logger.info(
                 f"[ProxyAudit] [OK] Mobile proxy connected and active "
                 f"({self._masked_proxy()}, IP rotation configured)."
@@ -119,7 +132,7 @@ class AvitoClient:
         elif self.transport.proxy:
             logger.warning(
                 f"[ProxyAudit] [WARN] Proxy connected without IP rotation ({self._masked_proxy()})! "
-                "Warning: Automatic IP change is required to prevent WAF rate-limiting."
+                "Warning: Automatic IP change or multi-proxy pool is recommended to prevent WAF rate-limiting."
             )
         else:
             logger.warning(
@@ -129,7 +142,9 @@ class AvitoClient:
 
     def sanitize_workers(self, requested_workers: int) -> int:
         """
-        Enforce safe concurrency limits based on the number of configured modems.
+        Enforce safe concurrency limits based on configured proxies or modems.
+        Rule for proxy pool (N proxies):
+          - Scales up to min(requested_workers, min(N, 16)) with per-proxy pacing.
         Rule for 1 mobile modem:
           - Max 2 concurrent workers. Higher concurrency from 1 mobile IP triggers
             Avito WAF rate-limiting (429/SmartCaptcha) and modem reconnect storms.
@@ -138,6 +153,10 @@ class AvitoClient:
         Rule for N modems:
           - Max N * 2 workers.
         """
+        if self.transport.has_proxy_pool:
+            pool_cap = min(len(self.transport.proxy_pool), 16)
+            return min(max(1, requested_workers), pool_cap)
+
         if not self.transport.proxy:
             if requested_workers > 1:
                 logger.warning(
@@ -168,13 +187,18 @@ class AvitoClient:
         resolved_db = tracker_db or (cfg.output_dir / "avito_prices.db")
         client = cls(
             proxy=cfg.proxy_string,
+            proxies=cfg.proxies or None,
             proxy_change_url=cfg.proxy_change_url,
             mobileproxy_key=cfg.mobileproxy_key,
+            proxy_min_interval=cfg.proxy_min_interval,
+            proxy_cooldown=cfg.proxy_cooldown,
+            impersonate=cfg.impersonate,
             timeout=cfg.timeout,
             max_retries=cfg.max_count_of_retry,
             tracker_db=resolved_db,
             tg_token=cfg.tg_token,
             tg_chat_id=cfg.tg_chat_id if cfg.tg_chat_id else None,
+            tg_proxy=cfg.proxy_notifier,
             vk_token=cfg.vk_token,
             vk_user_id=cfg.vk_user_id if cfg.vk_user_id else None,
         )

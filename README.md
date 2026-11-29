@@ -6,21 +6,21 @@
   <b>Высокопроизводительный парсер Avito, автономный Desktop GUI (Windows .exe), интерактивный Telegram-бот, мониторинг цен, CLI и MCP-сервер.</b>
 </p>
 
-[![Релиз](https://img.shields.io/badge/релиз-v0.4.8-0969da.svg?style=flat&logo=github)](https://github.com/eminsk/avito-sdk/releases/tag/v0.4.8)
+[![Релиз](https://img.shields.io/badge/релиз-v0.4.9-0969da.svg?style=flat&logo=github)](https://github.com/eminsk/avito-sdk/releases/tag/v0.4.9)
 [![Glama MCP Server](https://glama.ai/mcp/servers/eminsk/avito-sdk/badges/score.svg)](https://glama.ai/mcp/servers/eminsk/avito-sdk)
 [![Бесплатный тест прокси 3 часа](https://img.shields.io/badge/Прокси_без_VPN-Тест_3_часа_бесплатно-00C853?style=flat&logo=cloudflare&logoColor=white)](https://mobileproxy.rent/user.html?free&p=279117)
 [![PyPI](https://img.shields.io/pypi/v/avito-sdk.svg?style=flat&logo=pypi&color=blue)](https://pypi.org/project/avito-sdk/)
 [![Скачивания PyPI](https://img.shields.io/pypi/dm/avito-sdk.svg?style=flat&logo=pypi)](https://pypi.org/project/avito-sdk/)
 [![Python](https://img.shields.io/badge/python-3.8%20--%203.16+%20%7C%20PyPy%20%7C%20No--GIL-3776AB.svg?style=flat&logo=python&logoColor=white)](https://pypi.org/project/avito-sdk/)
 [![uv](https://img.shields.io/badge/uv-package%20manager-DE5FE9.svg?style=flat)](https://github.com/astral-sh/uv)
-[![Тесты](https://img.shields.io/badge/pytest-93%20passed-2ea44f.svg?style=flat&logo=pytest&logoColor=white)](https://github.com/eminsk/avito-sdk/tree/main/tests)
+[![Тесты](https://img.shields.io/badge/pytest-101%20passed-2ea44f.svg?style=flat&logo=pytest&logoColor=white)](https://github.com/eminsk/avito-sdk/tree/main/tests)
 [![Desktop GUI](https://img.shields.io/badge/Desktop%20GUI-Windows%20.exe%20%7C%20CustomTkinter-blueviolet.svg?style=flat)](https://github.com/eminsk/avito-sdk#desktop-gui)
 [![MCP](https://img.shields.io/badge/MCP-3%20инструмента%20JSON--RPC%202.0-00C853.svg?style=flat)](https://github.com/eminsk/avito-sdk#mcp-server-for-ai-agents)
 [![Telegram Канал](https://img.shields.io/badge/Telegram_Канал-@avito__sdk__pro-26A5E4?style=flat&logo=telegram&logoColor=white)](https://t.me/avito_sdk_pro)
 [![Telegram Бот](https://img.shields.io/badge/Telegram_Бот-@eminsk__avito__bot-2CA5E0?style=flat&logo=telegram&logoColor=white)](https://t.me/eminsk_avito_bot)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat)](https://opensource.org/licenses/MIT)
 
-> **Автономный парсер и Python SDK для Авито (`avito-sdk`):** чистый нативный HTTP-транспорт с подменой TLS-отпечатка Chrome (`curl_cffi`, без тяжёлого Chromium), многопоточный и асинхронный сбор полных характеристик («О помещении», авто и др.), трекинг снижения цен в SQLite, **интерактивный Telegram-бот (`AvitoTelegramBot`)**, консольный интерфейс CLI, нативный **MCP-сервер (`avito-mcp`)**, современное настольное приложение на **CustomTkinter** и готовый автономный **Windows `.exe` (`AvitoSDK_Pro.exe`)**.
+> **Автономный парсер и Python SDK для Авито (`avito-sdk`):** чистый нативный HTTP-транспорт с ротацией нативных TLS-отпечатков **Safari iOS / Chrome** (`curl_cffi`, без тяжёлого Chromium), пул прокси (`ProxyPool`) с per-proxy pacing и cooldown, сквозная раздельная маршрутизация Avito и Telegram (`tg_proxy` / `proxy_notifier`), многопоточный и асинхронный сбор полных характеристик («О помещении», авто и др.), трекинг снижения цен в SQLite, **интерактивный Telegram-бот (`AvitoTelegramBot`)**, CLI, нативный **MCP-сервер (`avito-mcp`)**, настольное приложение на **CustomTkinter** и автономный **Windows `.exe` (`AvitoSDK_Pro.exe`)**.
 
 > ### 🤝 Сообщество, мобильные прокси и поддержка
 > - 🌐 **Ошибка 429 / 403 при парсинге Авито?** Возьмите [бесплатный тест мобильного прокси на 3 часа](https://mobileproxy.rent/user.html?free&p=279117) ([личный кабинет MobileProxy](https://mobileproxy.rent/?p=279117) — работает в РФ без VPN).
@@ -39,13 +39,13 @@
 ## 🚀 Ключевые возможности
 
 - 🖥️ **Современный настольный интерфейс (`Avito SDK Pro` Desktop GUI)**: Тёмное приложение на `CustomTkinter` с живой лентой карточек, бейджами снижения цен (`📉`), кнопками быстрого перехода на Авито, проверкой прокси в 1 клик и выгрузкой в Excel.
-- 📦 **Автономный Windows `.exe` дистрибутив**: Запускается в 1 клик на Windows 10/11 без установки Python, виртуальных окружений и браузера Chromium (весит ~28 МБ со встроенным `curl_cffi` Chrome TLS).
-- 🌐 **Гибкая работа с любыми прокси**: Поддержка дешёвых серверных IPv4/SOCKS5 (с автообновлением cookies через `spfa.pro`), экономных Pay-As-You-Go пулов по мегабайтам (AstroProxy, Asocks) и выделенных 4G/LTE-модемов с ротацией IP по ссылке/ключу (`MobileProxy.rent`).
+- 📦 **Автономный Windows `.exe` дистрибутив**: Запускается в 1 клик на Windows 10/11 без установки Python, виртуальных окружений и браузера Chromium (весит ~28 МБ со встроенным `curl_cffi` Safari iOS / Chrome TLS).
+- 🌐 **Гибкая работа с любыми прокси и пулами (`ProxyPool`)**: Поддержка серверных пулов IPv4/SOCKS5 (LRU-распределение, интервал `>= 4` сек на IP, экспоненциальный cooldown и мгновенный failover при `403/429/439`), экономных Pay-As-You-Go пулов по мегабайтам (AstroProxy, Asocks), автообновления cookies через `spfa.pro` и выделенных 4G/LTE-модемов (`MobileProxy.rent`).
 - ⚡ **Синхронный и Асинхронный движок**: `AsyncAvitoClient` для высоконагруженных Telegram-ботов (Aiogram 3, FastAPI, aiohttp) и `AvitoClient` для простых скриптов и многопоточного сбора.
 - 📉 **Трекинг изменения цен (`PriceTracker`)**: Фиксация истории цен в SQLite, автоматический расчёт скидок и падений цены (`price_drop`) с мгновенной отправкой алертов в Telegram.
 - 👤 **Данные продавца и контакты**: Извлечение имени продавца (`seller_name`), ID/slug профиля или магазина (`seller_id`) и опциональное получение телефона через `ParsePhone` (`spfa.pro`).
 - 📋 **Глубокий сбор характеристик и описаний**: Извлечение всех параметров («О помещении», площадь, этаж, характеристики авто и электроники) и полного многострочного текста описания из сценариев Beduin, Mobile API и Schema.org.
-- 🛡️ **Защита от блокировок (TLS Fingerprinting)**: Имитация сетевого отпечатка реального Chrome/Safari через `curl_cffi` с прозрачным фолбэком на `httpx` / `requests` и автоповторами при 429/403.
+- 🛡️ **Защита от блокировок (Нативный Safari iOS / Chrome TLS)**: Автоматическая ротация нативных iOS Safari профилей `curl_cffi` (`safari172_ios`, `safari180_ios`, `safari184_ios`, `safari260_ios`) без перетирания `User-Agent`/`Accept-Language` поверх TLS-отпечатка, с прозрачным фолбэком на `httpx` / `requests`.
 - 📊 **Экспорт во все популярные форматы**: Стилизованный Excel (`.xlsx` с автошириной колонок и кликабельными ссылками), CSV (UTF-8), JSON, JSONL, а также Pandas / Polars `DataFrame`.
 - 🤖 **Интерактивный Telegram-бот (`AvitoTelegramBot`) & CLI**: Управление парсингом прямо из Telegram-чата (`/search`, `/proxy`, `/workers`, живой прогресс-бар и автовыгрузка `.xlsx`) и готовые консольные команды `avito-sdk` / `avito-parser`.
 - 🔌 **Нативный MCP-сервер (`avito-mcp`)**: Готовая интеграция по стандарту Model Context Protocol JSON-RPC 2.0 для AI-агентов (Antigravity, Claude Desktop, Cursor, Windsurf).
@@ -60,7 +60,7 @@
 
 ### 1. Запуск готового приложения для Windows (без Python):
 1. Скачайте архив **[AvitoSDK_Pro_Windows_x64.zip](https://github.com/eminsk/avito-sdk/releases/latest)** из раздела [Releases](https://github.com/eminsk/avito-sdk/releases).
-2. Распакуйте и запустите `AvitoSDK_Pro.exe` (внутри уже вшит движок Chrome TLS `curl_cffi`).
+2. Распакуйте и запустите `AvitoSDK_Pro.exe` (внутри уже вшит движок Safari iOS / Chrome TLS `curl_cffi`).
 3. Популярные категории и фильтры цен уже преднастроены из коробки!
 
 ### 2. Или запуск через Python / PyPI:
@@ -82,7 +82,7 @@ uv run python run_gui.py
 - 🔍 **Мониторинг**: одновременный опрос нескольких ссылок Авито, фильтры цен (Мин/Макс), белые и чёрные списки слов, настраиваемый интервал с рандомизацией (джиттером).
 - ⚡ **Живая лента**: карточки новых лотов в реальном времени с отображением местоположения (`item.location`), индикатором падения цены (`📉 -...`) и кнопкой *«Открыть на Avito ↗»*.
 - 📊 **Экспорт в Excel**: сохранение всей живой ленты в красиво отформатированный `.xlsx` с кликабельными ссылками.
-- 🌐 **Прокси и Сессия**: строка прокси любого формата, кнопка **«🔍 Проверить прокси»** с замером пинга (мс), настройка ротации `MobileProxy.rent`, опциональный ключ `spfa_api_key` для автообновления cookies на дешёвых IPv4.
+- 🌐 **Прокси и Сессия**: строка одиночного прокси, многострочное поле для пула серверных прокси (`ProxyPool`), кнопка **«🔍 Проверить прокси»** с замером пинга (мс) и статистикой пула, ротация `MobileProxy.rent`, опциональный ключ `spfa_api_key`.
 - ✈️ **Telegram**: отправка карточек и Excel-отчётов вашему боту, поддержка **изолированного прокси для Telegram** (чтобы не конфликтовать с VPN и РКН) и кнопка тестовой отправки.
 - 📋 **Журнал событий и ☕ Донат**: лог проверок, смены IP и статусов в реальном времени, а также кнопки канала [@avito_sdk_pro](https://t.me/avito_sdk_pro) и поддержки проекта прямо в интерфейсе.
 
@@ -104,7 +104,7 @@ uv add avito-sdk
 # С графическим интерфейсом Desktop GUI
 pip install "avito-sdk[gui]"
 
-# Полная установка (GUI, Excel, Chrome TLS, Async, DataFrames)
+# Полная установка (GUI, Excel, Safari/Chrome TLS, Async, DataFrames)
 pip install "avito-sdk[all]"
 ```
 
@@ -123,8 +123,12 @@ conda install -c conda-forge avito-sdk
 
 ---
 
-## 🌟 Что нового в версиях 0.4.7 – 0.4.8
+## 🌟 Что нового в версиях 0.4.7 – 0.4.9
 
+- 🚀 **Нативный Safari iOS TLS, `ProxyPool` с cooldown и сквозной `tg_proxy` (`v0.4.9`)**:
+  - По умолчанию `curl_cffi` автоматически использует и ротирует нативные iOS Safari профили (`safari172_ios`, `safari180_ios`, `safari184_ios`, `safari260_ios`) без перетирания `User-Agent`, `sec-ch-ua*` и `Accept-Language` (передаётся только `Referer`), что заметно снижает частоту `429`/`439`.
+  - Добавлен `ProxyPool` (`proxies=...` / `--proxies` / поле пула в GUI / `config.toml`) с LRU-распределением, интервалом `>= 4` сек на каждый IP, экспоненциальным cooldown при `403`/`429`/`439` и мгновенным failover-повтором через другой здоровый прокси.
+  - Проброшен раздельный прокси для Telegram (`proxy_notifier` / `tg_proxy`) в `AvitoClient.from_config()`, CLI (`--tg-proxy`), `AvitoTelegramBot` (включая `getUpdates`) и MCP-сервер (`AVITO_TG_PROXY`).
 - 🔧 **Полная синхронизация со спецификацией `spfa.pro/api/docs` и точные статусы WAF (`v0.4.8`)**: при пустом поле прокси запрашивается эндпоинт `/api/cookies/` (без `400` от `/cookies/mobile/`), соблюдается асинхронное ожидание очереди `202` в `/api/unblock/`, введён 12-часовой TTL для кэша cookies и исправлена передача причины `403/429 WAF` в диагностике кнопки «Проверить прокси».
 - 🛠️ **Исправление работы `spfa.pro` + серверных прокси и диагностика GUI (`v0.4.7`)**: сохранение реального `fingerprint` (`impersonate`, `headers`, `user-agent`) от `spfa.pro` в `SyncHttpTransport`/`AvitoClient`/GUI, отмена принудительной подмены `www.avito.ru` → `m.avito.ru` при активном отпечатке, автоматический сброс кэша `cookies_external.json` при смене прокси, корректное ожидание `/api/unblock/`, устранение 9-кратных повторов на статическом прокси и понятная расшифровка `407` / `403 WAF` / таймаутов в кнопке «Проверить прокси».
 - 🇷🇺 **Полная русскоязычная документация и релизы (`v0.4.6`)**: переведены на русский язык основной `README.md`, карточка пакета на PyPI, описания репозитория и примечания к релизам для максимального удобства разработчиков из РФ/СНГ; обновлены прямые ссылки на логотип и скриншоты GUI.
@@ -139,16 +143,29 @@ conda install -c conda-forge avito-sdk
 
 `Avito SDK Pro` поддерживает любые типы прокси под ваш бюджет и нагрузку:
 
-### 1. Серверные статические прокси (IPv4 / SOCKS5 — от 30–50 ₽/мес)
-* **Для чего подходит:** спокойный мониторинг 1–3 ссылок с интервалом 25–40 секунд (`max_workers=1`).
+### 1. Серверные статические прокси и пулы (`ProxyPool`, IPv4 / SOCKS5 — от 30–50 ₽/мес)
+* **Для чего подходит:** спокойный мониторинг 1–3 ссылок с одним прокси (`max_workers=1`) или высоконагруженный парсинг через пул из десятков серверных IP без `proxy_change_url`.
 * **Как подключить:**
   ```python
   from avito_sdk import AvitoClient
 
-  # Формат: логин:пароль@хост:порт
+  # Один прокси (формат: логин:пароль@хост:порт)
   client = AvitoClient(proxy="http://user:pass@185.123.45.67:8000")
+
+  # Или пул серверных прокси (LRU, >= 4с на каждый IP, авто-cooldown при 429/439 и failover)
+  # + отдельный прокси для Telegram-алертов (чтобы не конфликтовать с VPN/РКН)
+  client = AvitoClient(
+      proxies=[
+          "user1:pass1@185.123.45.67:8000",
+          "user2:pass2@185.123.45.68:8000",
+          "socks5://user3:pass3@185.123.45.69:1080",
+      ],  # или путь к файлу "proxies.txt"
+      tg_token="123456:ABC-DEF",
+      tg_chat_id="-1001234567890",
+      tg_proxy="socks5://tguser:tgpass@9.9.9.9:1080",
+  )
   ```
-* **Совет:** в GUI встроена кнопка «Проверить прокси», которая мгновенно покажет пинг и ответ Авито через ваш IP.
+* **Совет:** в GUI во вкладке «🌐 Прокси» можно вставить как один прокси, так и целый список пула по одному на строке, а кнопка «🔍 Проверить прокси» сразу покажет пинг и статус пула.
 
 ### 2. Мобильные прокси с оплатой за трафик — Pay-As-You-Go (~150–200 ₽ за 1 ГБ)
 * **Для чего подходит:** круглосуточный личный мониторинг **без переплат по 2500 ₽/мес за отдельный модем**.
@@ -359,10 +376,16 @@ avito-sdk search "помещение" --region moskva --enrich --workers 5 \
   --tg-token "123456:ABC..." --tg-chat-id "-1001234567890" \
   --output premises.xlsx
 
-# Запуск интерактивного Telegram-бота:
+# Поиск через пул серверных прокси (файл proxies.txt) + отдельный прокси для Telegram:
+avito-sdk search "видеокарта" --region moskva --proxies proxies.txt --workers 4 \
+  --tg-token "123456:ABC..." --tg-chat-id "-1001234567890" \
+  --tg-proxy "socks5://user:pass@host:1080"
+
+# Запуск интерактивного Telegram-бота (с пулом прокси и отдельным tg-proxy):
 avito-sdk bot --tg-token "123456:ABC..." \
   --proxy "http://user:pass@ip:port" \
   --proxy-change-url "https://changeip.mobileproxy.space/?proxy_key=..." \
+  --tg-proxy "socks5://user:pass@host:1080" \
   --workers 4
 
 # Запуск сценария из готового config.toml:
@@ -405,7 +428,9 @@ avito-mcp --proxy "http://user:pass@ip:port" --proxy-change-url "https://..."
       "args": ["--from", "avito-sdk", "avito-mcp", "--workers", "2"],
       "env": {
         "AVITO_PROXY": "http://user:pass@ip:port",
-        "AVITO_PROXY_CHANGE_URL": "https://changeip.mobileproxy.space/?proxy_key=ВАШ_КЛЮЧ"
+        "AVITO_PROXIES": "proxies.txt",
+        "AVITO_PROXY_CHANGE_URL": "https://changeip.mobileproxy.space/?proxy_key=ВАШ_КЛЮЧ",
+        "AVITO_TG_PROXY": "socks5://tguser:tgpass@host:1080"
       }
     }
   }
@@ -427,7 +452,8 @@ avito-mcp --proxy "http://user:pass@ip:port" --proxy-change-url "https://..."
 | Параметр | Обычные десктопные парсеры | **Avito SDK Pro (`avito-sdk`)** |
 | :--- | :---: | :---: |
 | Графический интерфейс | ⚠️ Тяжёлый Flet / Chromium (требует много RAM) | ✅ Лёгкий **CustomTkinter** GUI + автономный `.exe` (~28 МБ) |
-| Сетевой движок | ⚠️ Требует браузер или внешний сайт `spfa.pro` | ✅ Чистый HTTP + **Chrome TLS (`curl_cffi`)**, 100% автономность |
+| Сетевой движок | ⚠️ Требует браузер или внешний сайт `spfa.pro` | ✅ Чистый HTTP + **Safari iOS / Chrome TLS (`curl_cffi`)**, 100% автономность |
+| Работа с пулом серверных прокси | ⚠️ Один прокси / без cooldown | ✅ **`ProxyPool`** (LRU, `>=4с`/IP, cooldown на `403/429/439`, failover) |
 | Запуск на сервере / VPS (1 ГБ RAM) | ⚠️ Часто падает с OOM-ошибкой или требует Xvfb | ✅ Потребляет ~30–40 МБ RAM из коробки |
 | Асинхронный API (`asyncio`) | ❌ Нет | ✅ `AsyncAvitoClient` |
 | Интеграция в Telegram-ботов | Сложно | ✅ Встроенный **`AvitoTelegramBot`** и раздельный `tg_proxy` |
@@ -443,7 +469,7 @@ avito-mcp --proxy "http://user:pass@ip:port" --proxy-change-url "https://..."
 uv run --with pytest pytest -v
 ```
 
-**84 автотеста** успешно проходят на всех актуальных версиях Python (CPython 3.8–3.16, No-GIL 3.13t–3.16t, PyPy 3.8–3.12).
+**101 автотест** успешно проходят на всех актуальных версиях Python (CPython 3.8–3.16, No-GIL 3.13t–3.16t, PyPy 3.8–3.12).
 
 ---
 

@@ -20,8 +20,12 @@ class AvitoConfig:
 
     urls: List[str] = field(default_factory=list)
     proxy_string: Optional[str] = None
+    proxies: List[str] = field(default_factory=list)
     proxy_change_url: Optional[str] = None
     mobileproxy_key: Optional[str] = None
+    proxy_min_interval: Optional[float] = None
+    proxy_cooldown: float = 60.0
+    impersonate: str = "auto"
     keys_word_white_list: List[str] = field(default_factory=list)
     keys_word_black_list: List[str] = field(default_factory=list)
     seller_black_list: List[str] = field(default_factory=list)
@@ -98,11 +102,31 @@ def load_avito_config(path: Union[str, Path] = "config.toml") -> AvitoConfig:
         from avito_sdk.mobileproxy import MobileProxySpace
         change_url = MobileProxySpace.build_change_url(str(mp_key))
 
+    from avito_sdk.proxy_pool import parse_proxy_list
+
+    raw_proxy_str = avito_sec.get("proxy_string") or None
+    parsed_proxies = parse_proxy_list(avito_sec.get("proxies"))
+    if raw_proxy_str and ("\n" in str(raw_proxy_str) or "\r" in str(raw_proxy_str)):
+        for item in parse_proxy_list(str(raw_proxy_str)):
+            if item not in parsed_proxies:
+                parsed_proxies.append(item)
+        raw_proxy_str = parsed_proxies[0] if parsed_proxies else None
+
+    raw_min_interval = avito_sec.get("proxy_min_interval")
+    proxy_min_interval = float(raw_min_interval) if raw_min_interval is not None else None
+    raw_cooldown = avito_sec.get("proxy_cooldown")
+    proxy_cooldown = float(raw_cooldown) if raw_cooldown is not None else 60.0
+    proxy_notifier = avito_sec.get("proxy_notifier") or avito_sec.get("tg_proxy") or None
+
     return AvitoConfig(
         urls=list(avito_sec.get("urls") or []),
-        proxy_string=avito_sec.get("proxy_string") or None,
+        proxy_string=raw_proxy_str,
+        proxies=parsed_proxies,
         proxy_change_url=change_url,
         mobileproxy_key=str(mp_key) if mp_key else None,
+        proxy_min_interval=proxy_min_interval,
+        proxy_cooldown=proxy_cooldown,
+        impersonate=str(avito_sec.get("impersonate") or "auto"),
         keys_word_white_list=list(avito_sec.get("keys_word_white_list") or []),
         keys_word_black_list=list(avito_sec.get("keys_word_black_list") or []),
         seller_black_list=list(avito_sec.get("seller_black_list") or []),
@@ -134,7 +158,7 @@ def load_avito_config(path: Union[str, Path] = "config.toml") -> AvitoConfig:
         output_dir=Path(out_dir),
         use_own_cookies=bool(avito_sec.get("use_own_cookies", False)),
         parse_phone=bool(avito_sec.get("parse_phone", False)),
-        proxy_notifier=avito_sec.get("proxy_notifier") or None,
+        proxy_notifier=proxy_notifier,
         tg_only_text=bool(avito_sec.get("tg_only_text", False)),
         retry_delay=int(avito_sec.get("retry_delay", 5)),
         timeout=int(avito_sec.get("timeout", 20)),

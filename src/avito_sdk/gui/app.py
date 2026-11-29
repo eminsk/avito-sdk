@@ -110,6 +110,7 @@ class GUIConfig:
         self.white_keywords: str = ""
         self.black_keywords: str = ""
         self.proxy_string: str = ""
+        self.proxies_text: str = ""
         self.proxy_change_url: str = ""
         self.spfa_api_key: str = ""
         self.tg_token: str = ""
@@ -258,7 +259,7 @@ class AvitoGUIApp:
         )
         title_label.pack(side="left", padx=(0 if self.logo_image else 20, 8), pady=12)
 
-        tls_mode = "Chrome TLS (curl_cffi)" if CURL_CFFI_AVAILABLE else "Standard HTTP"
+        tls_mode = "Safari iOS / Chrome TLS (curl_cffi)" if CURL_CFFI_AVAILABLE else "Standard HTTP"
         badge_label = ctk.CTkLabel(
             header_frame,
             text=f"v{__version__} • {tls_mode}",
@@ -575,26 +576,36 @@ class AvitoGUIApp:
             placeholder_text="Например: логин:пароль@mproxy.site:23915  или  user:pass@host:port",
             width=650,
         )
-        self.ent_proxy_str.pack(anchor="w", padx=20, pady=(0, 12))
+        self.ent_proxy_str.pack(anchor="w", padx=20, pady=(0, 10))
+
+        lbl_pool = ctk.CTkLabel(
+            card,
+            text="Пул серверных прокси (опционально, по одному на строке — 4 сек/IP + cooldown при 429/439):",
+            font=ctk.CTkFont(size=12),
+        )
+        lbl_pool.pack(anchor="w", padx=20, pady=(2, 2))
+
+        self.txt_proxies = ctk.CTkTextbox(card, height=62, width=650, font=ctk.CTkFont(size=11))
+        self.txt_proxies.pack(anchor="w", padx=20, pady=(0, 10))
 
         lbl_rot = ctk.CTkLabel(
             card,
             text="URL смены IP или ключ (только если используете мобильный модем с ротацией):",
             font=ctk.CTkFont(size=12),
         )
-        lbl_rot.pack(anchor="w", padx=20, pady=(4, 2))
+        lbl_rot.pack(anchor="w", padx=20, pady=(2, 2))
 
         self.ent_proxy_change = ctk.CTkEntry(
             card, placeholder_text="Ссылка смены IP (опционально, для серверных прокси оставить пустым)", width=650
         )
-        self.ent_proxy_change.pack(anchor="w", padx=20, pady=(0, 12))
+        self.ent_proxy_change.pack(anchor="w", padx=20, pady=(0, 10))
 
         lbl_spfa = ctk.CTkLabel(
             card,
             text="API-ключ spfa.pro (опционально — помогает серверным прокси без ротации обходить 429):",
             font=ctk.CTkFont(size=12),
         )
-        lbl_spfa.pack(anchor="w", padx=20, pady=(4, 2))
+        lbl_spfa.pack(anchor="w", padx=20, pady=(2, 2))
 
         self.ent_spfa_key = ctk.CTkEntry(
             card,
@@ -602,7 +613,7 @@ class AvitoGUIApp:
             width=650,
             show="*",
         )
-        self.ent_spfa_key.pack(anchor="w", padx=20, pady=(0, 16))
+        self.ent_spfa_key.pack(anchor="w", padx=20, pady=(0, 12))
 
         # Check proxy button & status
         btn_row = ctk.CTkFrame(card, fg_color="transparent")
@@ -758,6 +769,8 @@ class AvitoGUIApp:
         self.ent_black_kw.insert(0, str(self.config.black_keywords or ""))
 
         self.ent_proxy_str.insert(0, str(self.config.proxy_string or ""))
+        if self.config.proxies_text:
+            self.txt_proxies.insert("1.0", str(self.config.proxies_text))
         self.ent_proxy_change.insert(0, str(self.config.proxy_change_url or ""))
         self.ent_spfa_key.insert(0, str(self.config.spfa_api_key or ""))
 
@@ -800,6 +813,7 @@ class AvitoGUIApp:
         self.config.black_keywords = self.ent_black_kw.get().strip()
 
         self.config.proxy_string = self.ent_proxy_str.get().strip()
+        self.config.proxies_text = self.txt_proxies.get("1.0", "end").strip()
         self.config.proxy_change_url = self.ent_proxy_change.get().strip()
         self.config.spfa_api_key = self.ent_spfa_key.get().strip()
 
@@ -1000,50 +1014,64 @@ class AvitoGUIApp:
 
     def _check_proxy(self) -> None:
         proxy = self.ent_proxy_str.get().strip()
+        proxies_text = self.txt_proxies.get("1.0", "end").strip() if hasattr(self, "txt_proxies") else ""
         proxy_change = self.ent_proxy_change.get().strip()
         spfa_key = self.ent_spfa_key.get().strip()
-        if has_masked_proxy_password(proxy):
+        if has_masked_proxy_password(proxy) or any(
+            has_masked_proxy_password(line.strip()) for line in proxies_text.splitlines() if line.strip()
+        ):
             self.log("⚠️ Внимание: в строке прокси обнаружена маска '**' — убедитесь, что вставлен реальный пароль.")
         self.lbl_proxy_status.configure(text="Статус: Проверка соединения...", text_color="#f59e0b")
 
         def _run():
             try:
                 t0 = time.time()
+                from avito_sdk.proxy_pool import parse_proxy_list
+
+                pool_list = parse_proxy_list(proxies_text)
+                first_proxy = proxy or (pool_list[0] if pool_list else None)
                 cookies, _spfa, user_agent, fingerprint = self._load_cookies_bundle(
-                    proxy or None, spfa_key or None
+                    first_proxy, spfa_key or None
                 )
+                retries = min(len(pool_list), 5) if len(pool_list) > 1 else (2 if proxy_change else 1)
                 client = AvitoClient(
                     proxy=proxy or None,
+                    proxies=proxies_text or None,
                     proxy_change_url=proxy_change or None,
                     cookies=cookies or None,
                     user_agent=user_agent,
                     fingerprint=fingerprint,
-                    max_retries=2 if proxy_change else 1,
+                    max_retries=retries,
                 )
                 res = client.scrape_page_items("https://www.avito.ru/rossiya")
                 dt = int((time.time() - t0) * 1000)
+                pool_info = (
+                    f" [пул: {client.transport.proxy_pool.healthy_count()}/{len(client.transport.proxy_pool)}]"
+                    if client.transport.has_proxy_pool
+                    else ""
+                )
                 client.close()
                 if res:
-                    self.log(f"Проверка прокси успешна! Ответ за {dt} мс, карточек получено: {len(res)}")
+                    self.log(f"Проверка прокси успешна! Ответ за {dt} мс, карточек получено: {len(res)}{pool_info}")
                     self.root.after(
                         0,
                         lambda: self.lbl_proxy_status.configure(
-                            text=f"Статус: ✅ Работает ({dt} мс, {len(res)} лотов)", text_color="#22c55e"
+                            text=f"Статус: ✅ Работает ({dt} мс, {len(res)} лотов){pool_info}", text_color="#22c55e"
                         ),
                     )
                 else:
-                    self.log("Прокси отвечает, но Авито вернул 0 карточек (возможно, 429 WAF — нужен мобильный прокси или ключ spfa.pro).")
+                    self.log(f"Прокси отвечает, но Авито вернул 0 карточек (возможно, 429 WAF — нужен мобильный прокси или ключ spfa.pro).{pool_info}")
                     self.root.after(
                         0,
                         lambda: self.lbl_proxy_status.configure(
-                            text=f"Статус: ⚠️ 0 карточек / 429 WAF ({dt} мс)", text_color="#f59e0b"
+                            text=f"Статус: ⚠️ 0 карточек / 429 WAF ({dt} мс){pool_info}", text_color="#f59e0b"
                         ),
                     )
             except Exception as e:
                 self.log(f"Ошибка проверки прокси: {e}")
                 status_text, status_color = classify_proxy_error(
                     e,
-                    has_proxy=bool(proxy),
+                    has_proxy=bool(proxy or proxies_text),
                     spfa_error=getattr(self, "_last_spfa_error", None),
                 )
                 self.root.after(
@@ -1161,6 +1189,7 @@ class AvitoGUIApp:
             )
             client = AvitoClient(
                 proxy=self.config.proxy_string or None,
+                proxies=self.config.proxies_text or None,
                 proxy_change_url=self.config.proxy_change_url or None,
                 cookies=cookies or None,
                 user_agent=user_agent,

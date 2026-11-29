@@ -484,7 +484,9 @@ class AvitoTelegramBot:
         self,
         bot_token: str,
         proxy: Optional[str] = None,
+        proxies: Optional[Union[str, Path, Sequence[str]]] = None,
         proxy_change_url: Optional[str] = None,
+        tg_proxy: Optional[str] = None,
         channel_id: Optional[Union[str, int]] = None,
         workers: int = 2,
         limit: int = 30,
@@ -494,7 +496,11 @@ class AvitoTelegramBot:
     ):
         self.bot_token = bot_token
         self.proxy = proxy
+        self.proxies = proxies
         self.proxy_change_url = proxy_change_url
+        self.tg_proxy = tg_proxy
+        norm_tg = normalize_proxy(tg_proxy)
+        self._tg_proxies = {"http": norm_tg, "https": norm_tg} if norm_tg else None
         self.channel_id = str(channel_id) if channel_id else None
         self.modems_count = max(1, int(modems_count))
         self.workers = min(max(1, int(workers)), 16)
@@ -725,6 +731,13 @@ class AvitoTelegramBot:
             "файл Excel (.xlsx) с ценами, продавцами, характеристиками и ссылками."
         )
 
+    def _make_notifier(self, chat_id: Union[str, int]) -> TelegramNotifier:
+        return TelegramNotifier(
+            bot_token=self.bot_token,
+            chat_id=chat_id,
+            proxy=self.tg_proxy,
+        )
+
     def _run_search_flow(
         self,
         chat_id: str,
@@ -733,16 +746,18 @@ class AvitoTelegramBot:
         suppress_individual_progress: bool = False,
     ) -> Tuple[int, Optional[Path]]:
         from avito_sdk.client import AvitoClient
-        notifier = TelegramNotifier(bot_token=self.bot_token, chat_id=chat_id)
+        notifier = self._make_notifier(chat_id)
         target_chats = [chat_id]
         if self.channel_id and self.channel_id != chat_id:
             target_chats.append(self.channel_id)
 
         client = AvitoClient(
             proxy=self.proxy,
+            proxies=self.proxies,
             proxy_change_url=self.proxy_change_url,
             tg_token=self.bot_token,
             tg_chat_id=target_chats,
+            tg_proxy=self.tg_proxy,
             modems_count=self.modems_count,
         )
 
@@ -835,7 +850,7 @@ class AvitoTelegramBot:
         if not chat_id or not mid:
             return
 
-        notifier = TelegramNotifier(bot_token=self.bot_token, chat_id=chat_id)
+        notifier = self._make_notifier(chat_id)
 
         if data in ("menu_main", "menu_status"):
             notifier.answer_callback(cb_id)
@@ -977,7 +992,7 @@ class AvitoTelegramBot:
         except Exception:
             pass
 
-        notifier = TelegramNotifier(bot_token=self.bot_token, chat_id=chat_id)
+        notifier = self._make_notifier(chat_id)
 
         if text.startswith("/code"):
             notifier.send_message(self._code_text(), parse_mode="HTML", reply_markup=self._back_keyboard())
@@ -1347,7 +1362,7 @@ class AvitoTelegramBot:
         from avito_sdk.process_guard import ensure_single_instance
         ensure_single_instance(name="telegram_bot", token=self.bot_token, lock_name="bot.lock", pid_name="bot.pid")
 
-        notifier = TelegramNotifier(bot_token=self.bot_token, chat_id="")
+        notifier = self._make_notifier("")
         notifier.set_bot_commands()
         print("[*] AvitoTelegramBot is running! Menu and commands registered in Telegram.")
         print("[*] Waiting for user commands (Ctrl+C to stop)...")
@@ -1356,6 +1371,7 @@ class AvitoTelegramBot:
                 resp = requests.get(
                     f"https://api.telegram.org/bot{self.bot_token}/getUpdates",
                     params={"offset": self._offset, "timeout": 25},
+                    proxies=self._tg_proxies,
                     timeout=35,
                 )
                 if resp.status_code == 200:

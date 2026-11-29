@@ -40,20 +40,24 @@ def main(argv=None) -> int:
     search_p.add_argument("-p", "--pages", type=int, default=3, help="Max search result pages to scan")
     search_p.add_argument("-o", "--output", help="Save output to file (.json, .csv, .xlsx)")
     search_p.add_argument("--enrich", action="store_true", help="Fetch detailed parameters and full descriptions")
-    search_p.add_argument("--proxy", default=None, help="Mobile proxy URL (e.g. http://user:pass@ip:port)")
+    search_p.add_argument("--proxy", default=None, help="Mobile/server proxy URL (e.g. http://user:pass@ip:port)")
+    search_p.add_argument("--proxies", default=None, help="Comma/newline-separated proxy pool or path to .txt proxy list")
     search_p.add_argument("--proxy-change-url", default=None, help="Mobile proxy IP rotation URL")
     search_p.add_argument("--mobileproxy-key", default=None, help="MobileProxy.space rotation key (auto-builds change URL)")
     search_p.add_argument("--workers", type=int, default=2, help="Number of parallel threads for card enrichment (max 2 for 1 modem)")
     search_p.add_argument("--tg-token", default=None, help="Telegram bot token for sending notifications & Excel report")
     search_p.add_argument("--tg-chat-id", default=None, help="Telegram channel (@channel or -100...) or chat ID")
+    search_p.add_argument("--tg-proxy", default=None, help="Separate proxy for Telegram API requests (e.g. socks5://user:pass@host:port)")
 
     # Bot controller command
     bot_p = subparsers.add_parser("bot", help="Start interactive Telegram Bot controller with live progress bar and Excel export")
     bot_p.add_argument("--tg-token", required=True, help="Telegram Bot Token")
     bot_p.add_argument("--channel-id", default=None, help="Target Telegram channel ID for forwarding listings")
-    bot_p.add_argument("--proxy", default=None, help="Mobile proxy URL (e.g. http://user:pass@ip:port)")
+    bot_p.add_argument("--proxy", default=None, help="Mobile/server proxy URL (e.g. http://user:pass@ip:port)")
+    bot_p.add_argument("--proxies", default=None, help="Comma/newline-separated proxy pool or path to .txt proxy list")
     bot_p.add_argument("--proxy-change-url", default=None, help="Mobile proxy IP rotation URL")
     bot_p.add_argument("--mobileproxy-key", default=None, help="MobileProxy.space rotation key")
+    bot_p.add_argument("--tg-proxy", default=None, help="Separate proxy for Telegram API requests")
     bot_p.add_argument("--workers", type=int, default=2, help="Parallel worker threads for card enrichment (max 2 for 1 modem)")
     bot_p.add_argument("-n", "--limit", type=int, default=30, help="Default item limit per search")
 
@@ -61,7 +65,8 @@ def main(argv=None) -> int:
     item_p = subparsers.add_parser("item", help="Fetch detailed info for a single item")
     item_p.add_argument("item_id", type=int, help="Avito numeric item ID")
     item_p.add_argument("-o", "--output", help="Save output to JSON file")
-    item_p.add_argument("--proxy", default=None, help="Mobile proxy URL")
+    item_p.add_argument("--proxy", default=None, help="Mobile/server proxy URL")
+    item_p.add_argument("--proxies", default=None, help="Comma/newline-separated proxy pool or path to .txt proxy list")
     item_p.add_argument("--proxy-change-url", default=None, help="Mobile proxy IP rotation URL")
     item_p.add_argument("--mobileproxy-key", default=None, help="MobileProxy.space rotation key")
 
@@ -75,12 +80,14 @@ def main(argv=None) -> int:
 
     # MCP server command
     mcp_p = subparsers.add_parser("mcp", help="Start Model Context Protocol (MCP) Server over stdio for Claude/Cursor/Windsurf")
-    mcp_p.add_argument("--proxy", default=None, help="Mobile proxy URL")
+    mcp_p.add_argument("--proxy", default=None, help="Mobile/server proxy URL")
+    mcp_p.add_argument("--proxies", default=None, help="Comma/newline-separated proxy pool or path to .txt proxy list")
     mcp_p.add_argument("--proxy-change-url", default=None, help="Mobile proxy IP rotation URL")
     mcp_p.add_argument("--mobileproxy-key", default=None, help="MobileProxy.space rotation key")
     mcp_p.add_argument("--db", default="avito_prices.db", help="Path to SQLite price database")
     mcp_p.add_argument("--tg-token", default=None, help="Telegram Bot Token")
     mcp_p.add_argument("--tg-chat-id", default=None, help="Telegram Channel/Chat ID")
+    mcp_p.add_argument("--tg-proxy", default=None, help="Separate proxy for Telegram API requests")
     mcp_p.add_argument("--workers", type=int, default=2, help="Parallel worker threads (max 2 for 1 modem)")
 
     args = parser.parse_args(argv)
@@ -97,10 +104,12 @@ def main(argv=None) -> int:
         from avito_sdk.mcp_server import AvitoMCPServer
         server = AvitoMCPServer(
             proxy=args.proxy,
+            proxies=args.proxies,
             proxy_change_url=args.proxy_change_url,
             tracker_db=args.db,
             tg_token=args.tg_token,
             tg_chat_id=args.tg_chat_id,
+            tg_proxy=args.tg_proxy,
             workers=args.workers,
         )
         server.run_stdio()
@@ -117,7 +126,9 @@ def main(argv=None) -> int:
         bot = AvitoTelegramBot(
             bot_token=args.tg_token,
             proxy=args.proxy,
+            proxies=args.proxies,
             proxy_change_url=args.proxy_change_url,
+            tg_proxy=args.tg_proxy,
             channel_id=args.channel_id,
             workers=args.workers,
             limit=args.limit,
@@ -131,9 +142,11 @@ def main(argv=None) -> int:
         excel_out = args.output if (args.output and args.output.lower().endswith(".xlsx")) else None
         client = AvitoClient(
             proxy=args.proxy,
+            proxies=args.proxies,
             proxy_change_url=args.proxy_change_url,
             tg_token=args.tg_token,
             tg_chat_id=args.tg_chat_id,
+            tg_proxy=args.tg_proxy,
         )
         items = list(
             client.search(
@@ -172,7 +185,7 @@ def main(argv=None) -> int:
 
     elif args.command == "item":
         print(f"[*] Fetching item {args.item_id}...")
-        client = AvitoClient(proxy=args.proxy, proxy_change_url=args.proxy_change_url)
+        client = AvitoClient(proxy=args.proxy, proxies=args.proxies, proxy_change_url=args.proxy_change_url)
         item = client.get_item(args.item_id)
         print(f"\nID: {item.id}")
         print(f"Title: {item.title}")

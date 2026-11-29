@@ -2,6 +2,9 @@
 avito-sdk: High-performance Avito scraping & data extraction SDK for Python.
 
 Key features:
+- Native Safari iOS / Chrome TLS impersonation via curl_cffi (zero browser overhead)
+- Pooled proxy support with per-proxy pacing, WAF cooldown, and automatic failover
+- Decoupled Telegram proxy routing (tg_proxy / proxy_notifier)
 - Real-time price change tracking and seller name extraction
 - Deep parameters and characteristics parsing («О помещении», авто, etc.)
 - Full description parsing from microdata & mobile API
@@ -62,8 +65,10 @@ from avito_sdk.url import (
 )
 from avito_sdk.vk import VKNotifier
 from avito_sdk.mcp_server import AvitoMCPServer
+from avito_sdk.http import SAFARI_IOS_PROFILES
 from avito_sdk.logging_utils import PrivacyFilter, setup_logging
 from avito_sdk.mobileproxy import MobileProxySpace
+from avito_sdk.proxy_pool import ProxyPool, ProxySlot, parse_proxy_list
 from avito_sdk.process_guard import (
     SingleInstanceGuard,
     ensure_single_instance,
@@ -72,7 +77,7 @@ from avito_sdk.process_guard import (
     single_instance,
 )
 
-__version__ = "0.4.8"
+__version__ = "0.4.9"
 __author__ = "eminsk"
 
 __all__ = [
@@ -87,6 +92,10 @@ __all__ = [
     "AvitoConfig",
     "load_avito_config",
     "MobileProxySpace",
+    "ProxyPool",
+    "ProxySlot",
+    "parse_proxy_list",
+    "SAFARI_IOS_PROFILES",
     "setup_logging",
     "PrivacyFilter",
     "AdsFilter",
