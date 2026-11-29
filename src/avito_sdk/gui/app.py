@@ -27,7 +27,11 @@ except ImportError:
 from avito_sdk import __version__
 from avito_sdk.client import AvitoClient
 from avito_sdk.config import ISSUES_URL, TELEGRAM_CHANNEL_URL
-from avito_sdk.cookies import ExternalApiCookiesProvider
+from avito_sdk.cookies import (
+    ExternalApiCookiesProvider,
+    extract_cookies_bundle,
+    parse_proxy_config,
+)
 from avito_sdk.export import to_excel, to_json
 from avito_sdk.http import CURL_CFFI_AVAILABLE
 from avito_sdk.mobileproxy import DEFAULT_FREE_TRIAL_URL, DEFAULT_REFERRAL_URL
@@ -46,6 +50,39 @@ def _get_base_dir() -> Path:
         return Path(__file__).resolve().parent.parent.parent.parent
     except Exception:
         return Path.cwd()
+
+
+def has_masked_proxy_password(proxy_str: Optional[str]) -> bool:
+    """Return True if the proxy password appears to contain '**' masking characters."""
+    if not proxy_str:
+        return False
+    try:
+        parsed = parse_proxy_config(proxy_str)
+        if parsed and parsed.password and "**" in parsed.password:
+            return True
+    except Exception:
+        pass
+    return "**" in str(proxy_str).split("@")[0]
+
+
+def classify_proxy_error(exc: Exception) -> tuple[str, str]:
+    """Classify a proxy check exception into a user-facing GUI status message and color."""
+    parts: List[str] = []
+    cur: Optional[BaseException] = exc
+    seen: Set[int] = set()
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        parts.append(str(cur))
+        cur = cur.__cause__ or cur.__context__
+    combined = " ".join(parts).lower()
+
+    if "407" in combined or "proxy auth" in combined:
+        return "Статус: ❌ Ошибка авторизации прокси (407)", "#ef4444"
+    if any(tok in combined for tok in ("403", "429", "439", "security challenge", "waf")):
+        return "Статус: ⚠️ Прокси работает, но Avito заблокировал IP (403/429 WAF)", "#f59e0b"
+    if "timed out" in combined or "timeout" in combined:
+        return "Статус: ❌ Таймаут подключения к прокси", "#ef4444"
+    return "Статус: ❌ Ошибка подключения к прокси", "#ef4444"
 
 
 class GUIConfig:
@@ -907,16 +944,26 @@ class AvitoGUIApp:
 
     def _load_cookies_bundle(
         self, proxy: Optional[str], spfa_key: Optional[str]
-    ) -> tuple[Dict[str, str], Optional[ExternalApiCookiesProvider]]:
+    ) -> tuple[
+        Dict[str, str],
+        Optional[ExternalApiCookiesProvider],
+        Optional[str],
+        Optional[Dict[str, Any]],
+    ]:
         cookies: Dict[str, str] = {}
         spfa_provider: Optional[ExternalApiCookiesProvider] = None
+        user_agent: Optional[str] = None
+        fingerprint: Optional[Dict[str, Any]] = None
 
         own_cookies_file = _get_base_dir() / "storage" / "own_cookies.json"
         if own_cookies_file.exists():
             try:
                 loaded = json.loads(own_cookies_file.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    cookies.update({str(k): str(v) for k, v in loaded.items()})
+                own_cookies, own_ua, own_fp = extract_cookies_bundle(loaded)
+                if own_cookies:
+                    cookies.update(own_cookies)
+                    user_agent = own_ua or user_agent
+                    fingerprint = own_fp or fingerprint
                     self.log(f"🍪 Загружены cookies из {own_cookies_file.name} ({len(cookies)} шт.)")
             except Exception as e:
                 logger.warning(f"Failed to read own_cookies.json: {e}")
@@ -928,29 +975,40 @@ class AvitoGUIApp:
                     proxy=proxy or None,
                     storage_path=str(_get_base_dir() / "storage" / "cookies_external.json"),
                 )
-                ext_cookies, _ua = spfa_provider.get_cookies()
+                ext_cookies, ext_ua = spfa_provider.get_cookies()
                 if ext_cookies:
                     cookies.update(ext_cookies)
                     self.log(f"🔑 Подключены cookies spfa.pro ({len(ext_cookies)} шт.)")
+                if ext_ua or spfa_provider.user_agent:
+                    user_agent = ext_ua or spfa_provider.user_agent
+                if spfa_provider.fingerprint:
+                    fingerprint = spfa_provider.fingerprint
             except Exception as e:
                 self.log(f"⚠️ Ошибка получения cookies spfa.pro: {e}")
 
-        return cookies, spfa_provider
+        return cookies, spfa_provider, user_agent, fingerprint
 
     def _check_proxy(self) -> None:
         proxy = self.ent_proxy_str.get().strip()
         proxy_change = self.ent_proxy_change.get().strip()
         spfa_key = self.ent_spfa_key.get().strip()
+        if has_masked_proxy_password(proxy):
+            self.log("⚠️ Внимание: в строке прокси обнаружена маска '**' — убедитесь, что вставлен реальный пароль.")
         self.lbl_proxy_status.configure(text="Статус: Проверка соединения...", text_color="#f59e0b")
 
         def _run():
             try:
                 t0 = time.time()
-                cookies, _ = self._load_cookies_bundle(proxy or None, spfa_key or None)
+                cookies, _spfa, user_agent, fingerprint = self._load_cookies_bundle(
+                    proxy or None, spfa_key or None
+                )
                 client = AvitoClient(
                     proxy=proxy or None,
                     proxy_change_url=proxy_change or None,
                     cookies=cookies or None,
+                    user_agent=user_agent,
+                    fingerprint=fingerprint,
+                    max_retries=2 if proxy_change else 1,
                 )
                 res = client.scrape_page_items("https://www.avito.ru/rossiya")
                 dt = int((time.time() - t0) * 1000)
@@ -973,10 +1031,11 @@ class AvitoGUIApp:
                     )
             except Exception as e:
                 self.log(f"Ошибка проверки прокси: {e}")
+                status_text, status_color = classify_proxy_error(e)
                 self.root.after(
                     0,
-                    lambda: self.lbl_proxy_status.configure(
-                        text="Статус: ❌ Ошибка подключения", text_color="#ef4444"
+                    lambda t=status_text, c=status_color: self.lbl_proxy_status.configure(
+                        text=t, text_color=c
                     ),
                 )
 
@@ -1080,7 +1139,9 @@ class AvitoGUIApp:
         spfa_provider = None
 
         try:
-            cookies, spfa_provider = self._load_cookies_bundle(
+            if has_masked_proxy_password(self.config.proxy_string):
+                self.log("⚠️ Внимание: в строке прокси обнаружена маска '**' — убедитесь, что указан реальный пароль без звёздочек.")
+            cookies, spfa_provider, user_agent, fingerprint = self._load_cookies_bundle(
                 self.config.proxy_string or None,
                 self.config.spfa_api_key or None,
             )
@@ -1088,6 +1149,8 @@ class AvitoGUIApp:
                 proxy=self.config.proxy_string or None,
                 proxy_change_url=self.config.proxy_change_url or None,
                 cookies=cookies or None,
+                user_agent=user_agent,
+                fingerprint=fingerprint,
             )
 
             if self.config.tg_token and self.config.tg_chat_id:
@@ -1098,6 +1161,23 @@ class AvitoGUIApp:
                     only_text=self.config.tg_only_text,
                 )
 
+            scrape_filters: Dict[str, Any] = {
+                "max_pages": 1,
+                "max_workers": 1,
+                "min_price": int(self.config.min_price) if self.config.min_price.isdigit() else None,
+                "max_price": int(self.config.max_price) if self.config.max_price.isdigit() else None,
+                "white_keywords": (
+                    [k.strip() for k in self.config.white_keywords.split(",") if k.strip()]
+                    if self.config.white_keywords
+                    else None
+                ),
+                "black_keywords": (
+                    [k.strip() for k in self.config.black_keywords.split(",") if k.strip()]
+                    if self.config.black_keywords
+                    else None
+                ),
+            }
+
             is_first_pass = True
 
             while not self.stop_event.is_set():
@@ -1107,31 +1187,15 @@ class AvitoGUIApp:
 
                     self.log(f"Опрос ссылки: {url[:70]}...")
                     try:
-                        items = client.scrape_url(
-                            url=url,
-                            max_pages=1,
-                            max_workers=1,
-                            min_price=int(self.config.min_price) if self.config.min_price.isdigit() else None,
-                            max_price=int(self.config.max_price) if self.config.max_price.isdigit() else None,
-                            white_keywords=[k.strip() for k in self.config.white_keywords.split(",") if k.strip()] if self.config.white_keywords else None,
-                            black_keywords=[k.strip() for k in self.config.black_keywords.split(",") if k.strip()] if self.config.black_keywords else None,
-                        )
+                        items = client.scrape_url(url=url, **scrape_filters)
 
                         if not items and spfa_provider is not None:
                             self.log("🔄 Обновление cookies через spfa.pro и повтор запроса...")
                             try:
                                 new_cookies, _ua = spfa_provider.unblock_or_refresh()
                                 if new_cookies:
-                                    client.transport.cookies.update(new_cookies)
-                                    items = client.scrape_url(
-                                        url=url,
-                                        max_pages=1,
-                                        max_workers=1,
-                                        min_price=int(self.config.min_price) if self.config.min_price.isdigit() else None,
-                                        max_price=int(self.config.max_price) if self.config.max_price.isdigit() else None,
-                                        white_keywords=[k.strip() for k in self.config.white_keywords.split(",") if k.strip()] if self.config.white_keywords else None,
-                                        black_keywords=[k.strip() for k in self.config.black_keywords.split(",") if k.strip()] if self.config.black_keywords else None,
-                                    )
+                                    spfa_provider.apply_to_transport(client.transport)
+                                    items = client.scrape_url(url=url, **scrape_filters)
                             except Exception as spfa_err:
                                 self.log(f"Ошибка обновления cookies spfa.pro: {spfa_err}")
 

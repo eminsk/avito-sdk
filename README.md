@@ -6,14 +6,14 @@
   <b>Высокопроизводительный парсер Avito, автономный Desktop GUI (Windows .exe), интерактивный Telegram-бот, мониторинг цен, CLI и MCP-сервер.</b>
 </p>
 
-[![Релиз](https://img.shields.io/badge/релиз-v0.4.6-0969da.svg?style=flat&logo=github)](https://github.com/eminsk/avito-sdk/releases/tag/v0.4.6)
+[![Релиз](https://img.shields.io/badge/релиз-v0.4.7-0969da.svg?style=flat&logo=github)](https://github.com/eminsk/avito-sdk/releases/tag/v0.4.7)
 [![Glama MCP Server](https://glama.ai/mcp/servers/eminsk/avito-sdk/badges/score.svg)](https://glama.ai/mcp/servers/eminsk/avito-sdk)
 [![Бесплатный тест прокси 3 часа](https://img.shields.io/badge/Прокси_без_VPN-Тест_3_часа_бесплатно-00C853?style=flat&logo=cloudflare&logoColor=white)](https://mobileproxy.rent/user.html?free&p=279117)
 [![PyPI](https://img.shields.io/pypi/v/avito-sdk.svg?style=flat&logo=pypi&color=blue)](https://pypi.org/project/avito-sdk/)
 [![Скачивания PyPI](https://img.shields.io/pypi/dm/avito-sdk.svg?style=flat&logo=pypi)](https://pypi.org/project/avito-sdk/)
 [![Python](https://img.shields.io/badge/python-3.8%20--%203.16+%20%7C%20PyPy%20%7C%20No--GIL-3776AB.svg?style=flat&logo=python&logoColor=white)](https://pypi.org/project/avito-sdk/)
 [![uv](https://img.shields.io/badge/uv-package%20manager-DE5FE9.svg?style=flat)](https://github.com/astral-sh/uv)
-[![Тесты](https://img.shields.io/badge/pytest-84%20passed-2ea44f.svg?style=flat&logo=pytest&logoColor=white)](https://github.com/eminsk/avito-sdk/tree/main/tests)
+[![Тесты](https://img.shields.io/badge/pytest-91%20passed-2ea44f.svg?style=flat&logo=pytest&logoColor=white)](https://github.com/eminsk/avito-sdk/tree/main/tests)
 [![Desktop GUI](https://img.shields.io/badge/Desktop%20GUI-Windows%20.exe%20%7C%20CustomTkinter-blueviolet.svg?style=flat)](https://github.com/eminsk/avito-sdk#desktop-gui)
 [![MCP](https://img.shields.io/badge/MCP-3%20инструмента%20JSON--RPC%202.0-00C853.svg?style=flat)](https://github.com/eminsk/avito-sdk#mcp-server-for-ai-agents)
 [![Telegram Канал](https://img.shields.io/badge/Telegram_Канал-@avito__sdk__pro-26A5E4?style=flat&logo=telegram&logoColor=white)](https://t.me/avito_sdk_pro)
@@ -123,8 +123,9 @@ conda install -c conda-forge avito-sdk
 
 ---
 
-## 🌟 Что нового в версиях 0.4.5 – 0.4.6
+## 🌟 Что нового в версиях 0.4.6 – 0.4.7
 
+- 🛠️ **Исправление работы `spfa.pro` + серверных прокси и диагностика GUI (`v0.4.7`)**: сохранение реального `fingerprint` (`impersonate`, `headers`, `user-agent`) от `spfa.pro` в `SyncHttpTransport`/`AvitoClient`/GUI, отмена принудительной подмены `www.avito.ru` → `m.avito.ru` при активном отпечатке, автоматический сброс кэша `cookies_external.json` при смене прокси, корректное ожидание `/api/unblock/`, устранение 9-кратных повторов на статическом прокси и понятная расшифровка `407` / `403 WAF` / таймаутов в кнопке «Проверить прокси».
 - 🇷🇺 **Полная русскоязычная документация и релизы (`v0.4.6`)**: переведены на русский язык основной `README.md`, карточка пакета на PyPI, описания репозитория и примечания к релизам для максимального удобства разработчиков из РФ/СНГ; обновлены прямые ссылки на логотип и скриншоты GUI.
 - 📍 **`Item.location` и стабильность карточек (`v0.4.5`)**: добавлен `@property def location` с фолбэком (`location_name` / `address`), исключающий ошибки отображения локации в живой ленте GUI, а также бейджи снижения цены `(📉 -...)`.
 - 🛡️ **Встроенный Chrome TLS (`curl_cffi`) в Windows `.exe`**: автономная сборка GUI работает на Python 3.12 со встроенным TLS-отпечатком Chrome и индикатором статуса в шапке окна.

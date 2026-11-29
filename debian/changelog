@@ -1,3 +1,12 @@
+python-avito-sdk (0.4.7-1) unstable; urgency=medium
+
+  * Release v0.4.7: Preserve spfa.pro TLS impersonate & headers across
+    SyncHttpTransport/AvitoClient/GUI, invalidate stale cookies cache on
+    proxy changes, wait cleanly during /api/unblock/, avoid 9x static proxy
+    retry storms, and classify 407/403-429 WAF/timeout proxy check errors.
+
+ -- eminsk <M_N_Nik@yahoo.com>  Sun, 29 Nov 2026 10:35:00 +0000
+
 python-avito-sdk (0.4.6-1) unstable; urgency=medium
 
   * Release v0.4.6: Full Russian README.md and PyPI documentation localization

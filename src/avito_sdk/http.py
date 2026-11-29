@@ -167,6 +167,8 @@ class SyncHttpTransport:
         max_retries: int = 3,
         impersonate: str = "chrome",
         verify: str | bool | None = None,
+        user_agent: Optional[str] = None,
+        fingerprint: Optional[dict] = None,
         **kwargs,
     ):
         self.proxy = normalize_proxy(proxy)
@@ -179,7 +181,11 @@ class SyncHttpTransport:
         self.cookies: Dict[str, str] = dict(cookies) if cookies else {}
         self.timeout = timeout
         self.max_retries = max_retries
+        self._default_impersonate = impersonate
         self.impersonate = impersonate
+        self.user_agent: Optional[str] = user_agent
+        self.fingerprint: dict = dict(fingerprint) if isinstance(fingerprint, dict) else {}
+        self._sync_profile_from_fingerprint()
         self.verify = get_ca_bundle() if verify is None else verify
         self.ip_rotations = 0
         self._rotation_lock = threading.Lock()
@@ -189,6 +195,44 @@ class SyncHttpTransport:
         self._pacing_lock = threading.Lock()
         self._last_request_ts = 0.0
         self._thread_local = threading.local()
+        self._session = self._create_session()
+
+    def _sync_profile_from_fingerprint(self) -> None:
+        """Align transport TLS impersonation and User-Agent with the active fingerprint."""
+        if isinstance(self.fingerprint, dict):
+            fp_imp = self.fingerprint.get("impersonate")
+            if isinstance(fp_imp, str) and fp_imp.strip():
+                self.impersonate = fp_imp.strip()
+            else:
+                self.impersonate = self._default_impersonate
+            fp_headers = self.fingerprint.get("headers")
+            if not self.user_agent and isinstance(fp_headers, dict):
+                for hk, hv in fp_headers.items():
+                    if str(hk).lower() == "user-agent" and hv:
+                        self.user_agent = str(hv)
+                        break
+
+    def apply_fingerprint(
+        self,
+        fingerprint: Optional[dict] = None,
+        user_agent: Optional[str] = None,
+        cookies: Optional[Dict[str, str]] = None,
+    ) -> None:
+        """Apply updated cookies, User-Agent, and fingerprint and recycle transport sessions."""
+        if fingerprint is not None:
+            self.fingerprint = dict(fingerprint) if isinstance(fingerprint, dict) else {}
+        if user_agent is not None:
+            self.user_agent = user_agent
+        if cookies:
+            self.cookies.update(cookies)
+        self._sync_profile_from_fingerprint()
+        self._session_generation += 1
+        old = getattr(self, "_session", None)
+        if old is not None and hasattr(old, "close"):
+            try:
+                old.close()
+            except Exception:
+                pass
         self._session = self._create_session()
 
     def _get_thread_session(self):
@@ -439,11 +483,31 @@ class SyncHttpTransport:
             logger.debug(f"Card {item_id} fetch failed ({e}), skipping enrichment.")
         return {}
 
+    def _merge_headers_ci(self, base: dict, overrides: dict) -> dict:
+        merged = dict(base)
+        for k, v in overrides.items():
+            if v is None:
+                continue
+            k_str = str(k)
+            k_low = k_str.lower()
+            for existing_key in [ek for ek in merged if str(ek).lower() == k_low]:
+                del merged[existing_key]
+            merged[k_str] = str(v)
+        return merged
+
     def fetch_html(self, url: str, allow_rotation: bool = True) -> str:
-        """Fetch raw HTML for an Avito page with automatic mobile routing and sort cleaning."""
+        """Fetch raw HTML for an Avito page, honoring SPFA/custom fingerprint if set."""
         target_url = url
-        headers = WEB_HEADERS.copy()
-        if "avito.ru" in url:
+        fp_headers = (
+            self.fingerprint.get("headers")
+            if isinstance(getattr(self, "fingerprint", None), dict)
+            and isinstance(self.fingerprint.get("headers"), dict)
+            else {}
+        )
+        custom_ua = getattr(self, "user_agent", None)
+        has_profile = bool(fp_headers or custom_ua)
+
+        if "avito.ru" in url and not has_profile:
             if "m.avito.ru" not in url:
                 target_url = url.replace("https://www.avito.ru", "https://m.avito.ru").replace("http://www.avito.ru", "https://m.avito.ru")
                 if "https://avito.ru" in target_url:
@@ -458,6 +522,26 @@ class SyncHttpTransport:
                 target_url = target_url.replace("&", "?", 1)
             profile = "android" if CURL_CFFI_AVAILABLE else "ios"
             headers = get_random_mobile_headers(accept_html=True, profile=profile)
+        elif "avito.ru" in url and has_profile:
+            ua_val = custom_ua or ""
+            if not ua_val and fp_headers:
+                for hk, hv in fp_headers.items():
+                    if str(hk).lower() == "user-agent" and hv:
+                        ua_val = str(hv)
+                        break
+            is_mobile_ua = any(tok in ua_val for tok in ("Mobile", "Android", "iPhone"))
+            if fp_headers:
+                headers = self._merge_headers_ci(WEB_HEADERS, fp_headers)
+                if custom_ua and not any(str(k).lower() == "user-agent" for k in fp_headers):
+                    headers = self._merge_headers_ci(headers, {"User-Agent": custom_ua})
+            elif is_mobile_ua:
+                profile = "android" if CURL_CFFI_AVAILABLE else "ios"
+                headers = get_random_mobile_headers(accept_html=True, profile=profile)
+                headers = self._merge_headers_ci(headers, {"User-Agent": custom_ua})
+            else:
+                headers = self._merge_headers_ci(WEB_HEADERS, {"User-Agent": custom_ua})
+        else:
+            headers = WEB_HEADERS.copy()
         resp = self.request("GET", target_url, headers=headers, allow_rotation=allow_rotation)
         return resp.text
 

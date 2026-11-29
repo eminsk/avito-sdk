@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 logger = logging.getLogger("avito_sdk")
 
@@ -80,6 +80,61 @@ def parse_proxy_config(proxy_str: Optional[str], change_ip_url: Optional[str] = 
     )
 
 
+def normalize_spfa_proxy(proxy_str: Optional[str]) -> Optional[str]:
+    """
+    Normalize flexible proxy strings into SPFA's expected `user:pass@ip:port`
+    (or `socks5://user:pass@ip:port` / `ip:port`) format.
+    """
+    if not proxy_str or not str(proxy_str).strip():
+        return None
+    raw = str(proxy_str).strip()
+    lower = raw.lower()
+    socks_scheme = ""
+    if lower.startswith("socks5://"):
+        socks_scheme = "socks5://"
+    elif lower.startswith("socks4://"):
+        socks_scheme = "socks4://"
+
+    try:
+        parsed = parse_proxy_config(raw)
+    except ValueError:
+        return raw
+
+    if not parsed:
+        return None
+    host_port = parsed.server.split("//", 1)[-1]
+    auth = f"{parsed.username}:{parsed.password or ''}@" if parsed.username else ""
+    return f"{socks_scheme}{auth}{host_port}"
+
+
+def extract_cookies_bundle(
+    data: Any,
+) -> Tuple[Dict[str, str], Optional[str], Optional[Dict[str, Any]]]:
+    """
+    Extract (cookies, user_agent, fingerprint) from either a flat `{name: val}`
+    JSON dict or a structured bundle (`{"cookies": {...}, "user_agent": ..., "fingerprint": ...}`).
+    """
+    if not isinstance(data, dict):
+        return {}, None, None
+
+    if isinstance(data.get("cookies"), dict):
+        raw_cookies = data["cookies"]
+        fingerprint = data.get("fingerprint") if isinstance(data.get("fingerprint"), dict) else None
+        fp_headers = fingerprint.get("headers", {}) if fingerprint else {}
+        user_agent = data.get("user_agent") or (
+            fp_headers.get("user-agent") if isinstance(fp_headers, dict) else None
+        )
+        cookies = {str(k): str(v) for k, v in raw_cookies.items() if k and v is not None}
+        return cookies, (str(user_agent) if user_agent else None), fingerprint
+
+    cookies = {
+        str(k): str(v)
+        for k, v in data.items()
+        if k and v is not None and not isinstance(v, (dict, list))
+    }
+    return cookies, None, None
+
+
 class ExternalApiCookiesProvider:
     """
     External API cookie provider (SPFA).
@@ -96,15 +151,35 @@ class ExternalApiCookiesProvider:
         storage_path: str = "storage/cookies_external.json",
     ):
         from pathlib import Path
+
         self.api_key = api_key
-        self.proxy = proxy
+        self.raw_proxy = proxy
+        self.proxy = normalize_spfa_proxy(proxy)
         self.purchase_cooldown = purchase_cooldown
         self.storage_path = Path(storage_path)
         self.last_id: Optional[str] = None
         self.last_cookies: Optional[Dict[str, str]] = None
         self.user_agent: Optional[str] = None
-        self.fingerprint: Optional[dict] = None
+        self.fingerprint: Optional[Dict[str, Any]] = None
+        self.last_saved_at: Optional[float] = None
         self._load_from_disk()
+
+    def _apply_results(self, data: Dict[str, Any], saved_at: Optional[float] = None) -> None:
+        if data.get("id") is not None:
+            self.last_id = data.get("id")
+        if isinstance(data.get("cookies"), dict):
+            self.last_cookies = {str(k): str(v) for k, v in data["cookies"].items() if v is not None}
+        if isinstance(data.get("fingerprint"), dict):
+            self.fingerprint = data["fingerprint"]
+        elif self.fingerprint is None:
+            self.fingerprint = {}
+        fp_headers = self.fingerprint.get("headers", {}) if isinstance(self.fingerprint, dict) else {}
+        if data.get("user_agent"):
+            self.user_agent = str(data["user_agent"])
+        elif isinstance(fp_headers, dict) and fp_headers.get("user-agent"):
+            self.user_agent = str(fp_headers["user-agent"])
+        if saved_at is not None:
+            self._save_to_disk(saved_at)
 
     def get_cookies(self) -> Tuple[Dict[str, str], Optional[str]]:
         if self.last_cookies:
@@ -123,18 +198,18 @@ class ExternalApiCookiesProvider:
         resp.raise_for_status()
         payload = resp.json()
         if not payload.get("success"):
-            raise RuntimeError("SPFA cookies service returned success=false")
-        data = payload.get("results", {})
-        self.last_id = data.get("id")
-        self.last_cookies = data.get("cookies") or {}
-        self.fingerprint = data.get("fingerprint") or {}
-        fp_headers = self.fingerprint.get("headers", {}) if isinstance(self.fingerprint, dict) else {}
-        self.user_agent = data.get("user_agent") or fp_headers.get("user-agent")
-        self._save_to_disk(time.time())
-        return self.last_cookies, self.user_agent
+            detail = payload.get("error") or payload.get("message") or payload
+            raise RuntimeError(f"SPFA cookies service returned success=false: {detail}")
+        data = payload.get("results", {}) or {}
+        self.last_cookies = {}
+        self.fingerprint = {}
+        self._apply_results(data, saved_at=time.time())
+        return self.last_cookies or {}, self.user_agent
 
     def unblock_or_refresh(self) -> Tuple[Dict[str, str], Optional[str]]:
+        import time
         import requests
+
         if not self.last_id:
             return self.purchase_new_cookies()
         try:
@@ -144,19 +219,44 @@ class ExternalApiCookiesProvider:
                 timeout=120,
             )
             if res.status_code in (200, 202, 409):
+                try:
+                    payload = res.json()
+                except Exception:
+                    payload = {}
+                results = payload.get("results") if isinstance(payload, dict) else None
+                if isinstance(results, dict) and results.get("cookies"):
+                    self._apply_results(results, saved_at=time.time())
+                    return self.last_cookies or {}, self.user_agent
+
+                wait_sec = 8.0 if res.status_code == 409 else (5.0 if res.status_code == 202 else 3.0)
+                time.sleep(wait_sec)
                 return self.last_cookies or {}, self.user_agent
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning(f"SPFA unblock request failed ({exc}); purchasing new cookies...")
         return self.purchase_new_cookies()
+
+    def apply_to_transport(self, transport: Any) -> None:
+        """Push current SPFA cookies, user-agent, and fingerprint onto an HTTP transport."""
+        if hasattr(transport, "apply_fingerprint"):
+            transport.apply_fingerprint(
+                self.fingerprint,
+                user_agent=self.user_agent,
+                cookies=self.last_cookies,
+            )
+        elif hasattr(transport, "cookies") and isinstance(transport.cookies, dict) and self.last_cookies:
+            transport.cookies.update(self.last_cookies)
 
     def _save_to_disk(self, saved_at: float) -> None:
         import json
+
+        self.last_saved_at = saved_at
         try:
             self.storage_path.parent.mkdir(parents=True, exist_ok=True)
             self.storage_path.write_text(
                 json.dumps(
                     {
                         "id": self.last_id,
+                        "proxy": self.proxy,
                         "cookies": self.last_cookies,
                         "user_agent": self.user_agent,
                         "fingerprint": self.fingerprint,
@@ -172,14 +272,26 @@ class ExternalApiCookiesProvider:
 
     def _load_from_disk(self) -> None:
         import json
+
         if not self.storage_path.exists():
             return
         try:
             data = json.loads(self.storage_path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return
+            saved_proxy = data.get("proxy")
+            if saved_proxy != self.proxy:
+                logger.info(
+                    "SPFA cookie cache proxy mismatch (%r != %r); ignoring stale cached cookies.",
+                    saved_proxy,
+                    self.proxy,
+                )
+                return
             self.last_id = data.get("id")
             self.last_cookies = data.get("cookies")
             self.user_agent = data.get("user_agent")
             self.fingerprint = data.get("fingerprint")
+            self.last_saved_at = data.get("saved_at")
         except Exception:
             pass
 

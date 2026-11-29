@@ -67,6 +67,8 @@ class AvitoClient:
         vk_token: Optional[str] = None,
         vk_user_id: Optional[Union[str, int, List[Union[str, int]]]] = None,
         modems_count: int = 1,
+        user_agent: Optional[str] = None,
+        fingerprint: Optional[dict] = None,
         **kwargs,
     ):
         from avito_sdk.vk import VKNotifier
@@ -79,6 +81,9 @@ class AvitoClient:
             cookies=cookies,
             timeout=timeout,
             max_retries=max_retries,
+            user_agent=user_agent,
+            fingerprint=fingerprint,
+            impersonate=kwargs.get("impersonate", "chrome"),
         )
         self.tracker = PriceTracker(db_path=tracker_db) if (enable_tracking and tracker_db) else None
         if telegram_notifier is not None:
@@ -496,7 +501,12 @@ class AvitoClient:
                     if page_items:
                         break
 
-                    if self.transport.proxy_change_url and attempt < 3:
+                    if not self.transport.proxy_change_url:
+                        # Static proxy / direct mode cannot rotate IP between page attempts;
+                        # break immediately so SPFA / caller logic handles cookie refresh once.
+                        break
+
+                    if attempt < 3:
                         logger.info(
                             f"Catalog page {page} returned 0 items / error (attempt {attempt}/3). "
                             "Rotating mobile proxy IP and retrying..."
