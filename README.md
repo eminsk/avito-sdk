@@ -6,7 +6,7 @@
   <b>Высокопроизводительный парсер Avito, автономный Desktop GUI (Windows .exe), интерактивный Telegram-бот, мониторинг цен, CLI и MCP-сервер.</b>
 </p>
 
-[![Релиз](https://img.shields.io/badge/релиз-v0.4.9-0969da.svg?style=flat&logo=github)](https://github.com/eminsk/avito-sdk/releases/tag/v0.4.9)
+[![Релиз](https://img.shields.io/badge/релиз-v0.4.10-0969da.svg?style=flat&logo=github)](https://github.com/eminsk/avito-sdk/releases/tag/v0.4.10)
 [![Документация RU/EN](https://img.shields.io/badge/Документация-RU_%2F_EN-00f0ff.svg?style=flat&logo=readthedocs&logoColor=white)](https://eminsk.github.io/avito-sdk.html)
 [![Glama MCP Server](https://glama.ai/mcp/servers/eminsk/avito-sdk/badges/score.svg)](https://glama.ai/mcp/servers/eminsk/avito-sdk)
 [![Бесплатный тест прокси 3 часа](https://img.shields.io/badge/Прокси_без_VPN-Тест_3_часа_бесплатно-00C853?style=flat&logo=cloudflare&logoColor=white)](https://mobileproxy.rent/user.html?free&p=279117)
@@ -14,7 +14,7 @@
 [![Скачивания PyPI](https://img.shields.io/pypi/dm/avito-sdk.svg?style=flat&logo=pypi)](https://pypi.org/project/avito-sdk/)
 [![Python](https://img.shields.io/badge/python-3.8%20--%203.16+%20%7C%20PyPy%20%7C%20No--GIL-3776AB.svg?style=flat&logo=python&logoColor=white)](https://pypi.org/project/avito-sdk/)
 [![uv](https://img.shields.io/badge/uv-package%20manager-DE5FE9.svg?style=flat)](https://github.com/astral-sh/uv)
-[![Тесты](https://img.shields.io/badge/pytest-105%20passed-2ea44f.svg?style=flat&logo=pytest&logoColor=white)](https://github.com/eminsk/avito-sdk/tree/main/tests)
+[![Тесты](https://img.shields.io/badge/pytest-107%20passed-2ea44f.svg?style=flat&logo=pytest&logoColor=white)](https://github.com/eminsk/avito-sdk/tree/main/tests)
 [![Desktop GUI](https://img.shields.io/badge/Desktop%20GUI-Windows%20.exe%20%7C%20CustomTkinter-blueviolet.svg?style=flat)](https://github.com/eminsk/avito-sdk#desktop-gui)
 [![MCP](https://img.shields.io/badge/MCP-3%20инструмента%20JSON--RPC%202.0-00C853.svg?style=flat)](https://github.com/eminsk/avito-sdk#mcp-server-for-ai-agents)
 [![Telegram Канал](https://img.shields.io/badge/Telegram_Канал-@avito__sdk__pro-26A5E4?style=flat&logo=telegram&logoColor=white)](https://t.me/avito_sdk_pro)
@@ -132,8 +132,12 @@ conda install -c conda-forge avito-sdk
 
 ---
 
-## 🌟 Что нового в версиях 0.4.7 – 0.4.9
+## 🌟 Что нового в версиях 0.4.7 – 0.4.10
 
+- 🛡️ **Устойчивость прямого IP без прокси, SPFA cooldown и стабильные TLS-профили (`v0.4.10`)**:
+  - В автовыборе `Safari iOS TLS` приоритет отдан проверенным профилям **`safari184_ios`** и **`safari180_ios`**; при `403/429/439 WAF` без пула и ротации IP сессия сбрасывается, профиль переключается, и выполняется максимум 1 чистый повтор (без 3-кратного шторма по одному IP).
+  - Добавлен мягкий pacing прямого IP (`3.5с + джиттер`) и прерываемая пауза между ссылками в Desktop GUI (`~6.4–7.6с` + `8с` остывания при `429/439`).
+  - В `ExternalApiCookiesProvider` (`spfa.pro`) активирован `purchase_cooldown` на ошибки `401/403/429` (`No free desktop cookies` и др.), а `PriceTracker` детерминированно закрывает SQLite-соединения на Windows (`WinError 32` fixed).
 - 🚀 **Нативный Safari iOS TLS, `ProxyPool` с cooldown и сквозной `tg_proxy` (`v0.4.9`)**:
   - По умолчанию `curl_cffi` автоматически использует и ротирует нативные iOS Safari профили (`safari172_ios`, `safari180_ios`, `safari184_ios`, `safari260_ios`, `safari270_ios`) без перетирания `User-Agent`, `sec-ch-ua*` и `Accept-Language` (передаётся только `Referer`), что заметно снижает частоту `429`/`439`.
   - Добавлен `ProxyPool` (`proxies=...` / `--proxies` / поле пула в GUI / `config.toml`) с LRU-распределением, интервалом `>= 4` сек на каждый IP, экспоненциальным cooldown при `403`/`429`/`439` и мгновенным failover-повтором через другой здоровый прокси.
@@ -480,7 +484,7 @@ avito-mcp --proxy "http://user:pass@ip:port" --proxy-change-url "https://..."
 uv run --with pytest pytest -v
 ```
 
-**105 автотестов** успешно проходят на всех актуальных версиях Python (CPython 3.8–3.16, No-GIL 3.13t–3.16t, PyPy 3.8–3.12).
+**107 автотестов** успешно проходят на всех актуальных версиях Python (CPython 3.8–3.16, No-GIL 3.13t–3.16t, PyPy 3.8–3.12).
 
 ---
 

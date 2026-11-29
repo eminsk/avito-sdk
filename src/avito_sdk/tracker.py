@@ -5,6 +5,7 @@ Stores historical item prices in SQLite and detects price drops.
 
 from __future__ import annotations
 
+from contextlib import contextmanager, closing
 import sqlite3
 from datetime import datetime
 from pathlib import Path
@@ -30,8 +31,13 @@ class PriceTracker:
         conn.row_factory = sqlite3.Row
         return conn
 
+    @contextmanager
+    def _connect(self):
+        with self._lock, closing(self._get_connection()) as conn, conn:
+            yield conn
+
     def _init_db(self) -> None:
-        with self._lock, self._get_connection() as conn:
+        with self._connect() as conn:
             cursor = conn.cursor()
             # Current price cache for fast lookup
             cursor.execute(
@@ -82,7 +88,7 @@ class PriceTracker:
         title = item.title
         seller_name = item.seller_name
 
-        with self._lock, self._get_connection() as conn:
+        with self._connect() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 "SELECT price FROM current_prices WHERE item_id = ?", (item_id,)
@@ -142,7 +148,7 @@ class PriceTracker:
 
     def get_history(self, item_id: int) -> List[PriceRecord]:
         """Return full price history for a given item ordered by timestamp."""
-        with self._lock, self._get_connection() as conn:
+        with self._connect() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """
@@ -169,7 +175,7 @@ class PriceTracker:
 
     def get_price_drops(self) -> List[dict]:
         """Find items whose latest price is strictly lower than their initial recorded price."""
-        with self._lock, self._get_connection() as conn:
+        with self._connect() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """

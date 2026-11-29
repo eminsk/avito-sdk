@@ -351,3 +351,49 @@ def test_sync_transport_403_preserves_cause_for_proxy_classifier(monkeypatch, tm
     assert fp2 == "http://u1:p1@1.1.1.1:8000"
     assert masked2 is False
     assert spfa2 == "real_spfa_key"
+
+
+def test_external_cookies_provider_enters_cooldown_on_403(monkeypatch, tmp_path):
+    from avito_sdk.gui.app import compute_gui_url_pause
+
+    class DummyResp:
+        def __init__(self, status_code, message):
+            self.status_code = status_code
+            self._message = message
+            self.text = message
+
+        def json(self):
+            return {"success": False, "message": self._message}
+
+    post_calls = []
+
+    def post_403(url, json=None, timeout=120):
+        post_calls.append(url)
+        return DummyResp(403, "No free desktop cookies")
+
+    monkeypatch.setattr(requests, "post", post_403)
+    provider = ExternalApiCookiesProvider(
+        api_key="k1",
+        proxy=None,
+        purchase_cooldown=600,
+        storage_path=str(tmp_path / "cd.json"),
+    )
+
+    with pytest.raises(RuntimeError, match="No free desktop cookies"):
+        provider.get_cookies()
+    assert provider.is_in_cooldown is True
+    assert provider.cooldown_remaining() > 500
+    assert len(post_calls) == 1
+
+    # Subsequent calls during cooldown must NOT hit SPFA again
+    with pytest.raises(RuntimeError, match="cooldown"):
+        provider.get_cookies()
+    with pytest.raises(RuntimeError, match="cooldown"):
+        provider.unblock_or_refresh()
+    assert len(post_calls) == 1
+
+    # Direct-IP multi-URL GUI pauses should prevent bursts while pools stay fast
+    assert compute_gui_url_pause(False, False, 1, False) == 0.0
+    assert compute_gui_url_pause(False, False, 3, False) >= 6.0
+    assert compute_gui_url_pause(False, False, 3, True) >= 14.0
+    assert compute_gui_url_pause(True, False, 3, False) == 1.2

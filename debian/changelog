@@ -1,3 +1,14 @@
+python-avito-sdk (0.4.10-1) unstable; urgency=medium
+
+  * Release v0.4.10: Prioritize stable Safari iOS 18 TLS profiles
+    (safari184_ios / safari180_ios) in auto-selection, reset session and
+    rotate TLS with bounded single retry on direct-IP/static WAF (403/429/439),
+    increase direct-IP inter-request and multi-URL GUI pauses, enforce SPFA
+    purchase_cooldown on 401/403/429 failures (e.g. No free desktop cookies),
+    and deterministically close SQLite connections in PriceTracker.
+
+ -- eminsk <M_N_Nik@yahoo.com>  Sun, 29 Nov 2026 18:05:00 +0000
+
 python-avito-sdk (0.4.9-1) unstable; urgency=medium
 
   * Release v0.4.9: Switch default curl_cffi TLS impersonation to rotating

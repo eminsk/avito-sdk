@@ -42,9 +42,13 @@ def test_safari_ios_profiles_and_native_headers(monkeypatch):
     assert len(SAFARI_IOS_PROFILES) >= 1
     assert all(is_safari_impersonate(p) for p in SAFARI_IOS_PROFILES)
 
-    # Default transport uses Safari iOS profile automatically
+    # Default transport uses stable Safari iOS 18.x profile automatically
     t = SyncHttpTransport()
     assert is_safari_impersonate(t.impersonate)
+    if "safari184_ios" in SAFARI_IOS_PROFILES and "safari180_ios" in SAFARI_IOS_PROFILES:
+        assert t.impersonate in ("safari184_ios", "safari180_ios")
+        other = http_mod.pick_safari_ios_impersonate(exclude=t.impersonate)
+        assert other in ("safari184_ios", "safari180_ios") and other != t.impersonate
 
     # Explicit impersonate override is still respected
     t_chrome = SyncHttpTransport(impersonate="chrome")
@@ -442,3 +446,74 @@ def test_telegram_bot_v049_commands_and_progress(monkeypatch):
 
     bot.handle_update({"message": {"chat": {"id": 777}, "text": "/tg_proxy off"}})
     assert bot.tg_proxy is None and bot._tg_proxies is None
+
+
+def test_direct_ip_waf_rotates_safari_discards_session_and_bounds_retries(monkeypatch):
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+
+    transport = SyncHttpTransport(impersonate="auto", max_retries=5)
+    # Direct-IP pacing: 0s first call, gentle ~3.5s+ backoff afterwards
+    assert transport._compute_pacing_wait(100.0, 0.0) == 0.0
+    assert transport._compute_pacing_wait(100.5, 100.0) >= 3.0
+
+    created_impersonations = []
+    closed_count = 0
+
+    def fake_create_session(proxy=None, impersonate=None):
+        created_impersonations.append(impersonate or transport.impersonate)
+        sess = MagicMock()
+        sess.cookies = {}
+        sess.request = lambda **kwargs: SimpleNamespace(
+            status_code=439, text="WAF 439", raise_for_status=lambda: None
+        )
+
+        def _close():
+            nonlocal closed_count
+            closed_count += 1
+
+        sess.close = _close
+        return sess
+
+    monkeypatch.setattr(transport, "_create_session", fake_create_session)
+
+    with pytest.raises(RuntimeError, match="439") as sync_exc:
+        transport.request("GET", "https://m.avito.ru/all/bytovaya_tehnika")
+    assert "after 2 attempts" in str(sync_exc.value)
+
+    # Should try once + at most 1 fresh-profile retry (never 5x burst on one IP)
+    assert len(created_impersonations) == 2
+    assert closed_count >= 2
+    if len(SAFARI_IOS_PROFILES) > 1:
+        assert created_impersonations[0] != created_impersonations[1]
+    transport.close()
+
+    # Same bounded single-retry behavior for AsyncHttpTransport
+    async def _run_async():
+        at = AsyncHttpTransport(impersonate="auto", max_retries=5)
+        async_calls = []
+
+        def fake_create_async_session(proxy=None, impersonate=None):
+            async_calls.append(impersonate or at.impersonate)
+            sess = MagicMock()
+            sess.cookies = {}
+
+            async def req(**kwargs):
+                return SimpleNamespace(status_code=439, text="WAF 439", raise_for_status=lambda: None)
+
+            async def aclose():
+                pass
+
+            sess.request = req
+            sess.close = aclose
+            return sess
+
+        monkeypatch.setattr(at, "_create_async_session", fake_create_async_session)
+        with pytest.raises(RuntimeError, match="439") as async_exc:
+            await at.request("GET", "https://m.avito.ru/all/bytovaya_tehnika")
+        assert "after 2 attempts" in str(async_exc.value)
+        assert len(async_calls) == 2
+        if len(SAFARI_IOS_PROFILES) > 1:
+            assert async_calls[0] != async_calls[1]
+        await at.close()
+
+    asyncio.run(_run_async())

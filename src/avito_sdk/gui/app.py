@@ -135,6 +135,27 @@ def classify_proxy_error(
     return "Статус: ❌ Ошибка подключения к прокси", "#ef4444"
 
 
+def compute_gui_url_pause(
+    has_proxy_pool: bool,
+    has_rotation: bool,
+    urls_count: int,
+    had_empty_or_waf: bool = False,
+) -> float:
+    """Compute interruptible inter-URL delay so direct-IP multi-URL polling avoids WAF bursts."""
+    if urls_count <= 1 and not had_empty_or_waf:
+        return 0.0
+    if has_proxy_pool:
+        base = 1.2 if urls_count > 1 else 0.0
+        extra = 2.0 if had_empty_or_waf else 0.0
+    elif has_rotation:
+        base = 2.0 if urls_count > 1 else 0.0
+        extra = 3.0 if had_empty_or_waf else 0.0
+    else:
+        base = (6.0 + random.uniform(0.4, 1.6)) if urls_count > 1 else 0.0
+        extra = 8.0 if had_empty_or_waf else 0.0
+    return base + extra
+
+
 class GUIConfig:
     """Persistent configuration for the GUI application."""
 
@@ -1051,6 +1072,11 @@ class AvitoGUIApp:
             except Exception as e:
                 self._last_spfa_error = str(e)
                 self.log(f"⚠️ Ошибка получения cookies spfa.pro: {e}")
+                err_low = str(e).lower()
+                if not proxy and ("no free" in err_low or "403" in err_low or "401" in err_low):
+                    self.log(
+                        "💡 spfa.pro без прокси сейчас не выдаёт desktop cookies — работаем напрямую на встроенном Safari iOS TLS (повторный запрос SPFA отложен на cooldown)."
+                    )
 
         return cookies, spfa_provider, user_agent, fingerprint
 
@@ -1278,17 +1304,24 @@ class AvitoGUIApp:
             }
 
             is_first_pass = True
+            has_pool = bool(client and client.transport.has_proxy_pool)
+            has_rotation = bool(client and client.transport.proxy_change_url)
 
             while not self.stop_event.is_set():
-                for url in self.config.urls:
+                for idx, url in enumerate(self.config.urls):
                     if self.stop_event.is_set():
                         break
 
+                    had_waf_or_empty = False
                     self.log(f"Опрос ссылки: {url[:70]}...")
                     try:
                         items = client.scrape_url(url=url, **scrape_filters)
 
-                        if not items and spfa_provider is not None:
+                        if (
+                            not items
+                            and spfa_provider is not None
+                            and not spfa_provider.is_in_cooldown
+                        ):
                             self.log("🔄 Обновление cookies через spfa.pro и повтор запроса...")
                             try:
                                 new_cookies, _ua = spfa_provider.unblock_or_refresh()
@@ -1297,6 +1330,9 @@ class AvitoGUIApp:
                                     items = client.scrape_url(url=url, **scrape_filters)
                             except Exception as spfa_err:
                                 self.log(f"Ошибка обновления cookies spfa.pro: {spfa_err}")
+
+                        if not items:
+                            had_waf_or_empty = True
 
                         self.stats_checks += 1
 
@@ -1339,10 +1375,24 @@ class AvitoGUIApp:
                             self.log(f"Найдено новых лотов: {new_count}")
 
                     except Exception as e:
+                        had_waf_or_empty = True
                         self.log(f"Ошибка при запросе к Avito: {e}")
 
-                    # Micro pause between URLs
-                    time.sleep(2.0)
+                    # Respectful, interruptible delay between URLs (especially without proxy pool)
+                    is_last_url = idx == len(self.config.urls) - 1
+                    url_pause = compute_gui_url_pause(
+                        has_proxy_pool=has_pool,
+                        has_rotation=has_rotation,
+                        urls_count=len(self.config.urls),
+                        had_empty_or_waf=had_waf_or_empty,
+                    )
+                    if is_last_url and not had_waf_or_empty:
+                        url_pause = 0.0
+                    if url_pause > 0 and self.stop_event.wait(timeout=url_pause):
+                        break
+
+                if self.stop_event.is_set():
+                    break
 
                 is_first_pass = False
 
@@ -1350,12 +1400,7 @@ class AvitoGUIApp:
                 jitter = random.uniform(0.9, 1.15)
                 sleep_time = max(5.0, self.config.interval_sec * jitter)
                 self.log(f"Пауза перед следующей проверкой: {sleep_time:.1f} сек.")
-
-                steps = int(sleep_time * 10)
-                for _ in range(steps):
-                    if self.stop_event.is_set():
-                        break
-                    time.sleep(0.1)
+                self.stop_event.wait(timeout=sleep_time)
 
         except Exception as e:
             self.log(f"Фатальная ошибка в цикле мониторинга: {e}")

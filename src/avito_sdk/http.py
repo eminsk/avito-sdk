@@ -90,6 +90,7 @@ def _discover_safari_ios_profiles() -> Tuple[str, ...]:
 
 
 SAFARI_IOS_PROFILES: Tuple[str, ...] = _discover_safari_ios_profiles()
+_STABLE_SAFARI_IOS_PROFILES: Tuple[str, ...] = ("safari184_ios", "safari180_ios")
 
 
 def is_safari_impersonate(impersonate: Optional[str]) -> bool:
@@ -98,12 +99,17 @@ def is_safari_impersonate(impersonate: Optional[str]) -> bool:
 
 
 def pick_safari_ios_impersonate(exclude: Optional[str] = None) -> str:
-    """Pick a native iOS Safari impersonation profile from SAFARI_IOS_PROFILES."""
-    pool = SAFARI_IOS_PROFILES
+    """Pick a native iOS Safari impersonation profile, preferring stable iOS 18 profiles."""
+    stable = [p for p in _STABLE_SAFARI_IOS_PROFILES if p in SAFARI_IOS_PROFILES]
+    pool = stable if stable else list(SAFARI_IOS_PROFILES)
     if exclude and len(pool) > 1:
         filtered = [p for p in pool if p != exclude]
         if filtered:
             return random.choice(filtered)
+    if exclude and len(SAFARI_IOS_PROFILES) > 1:
+        fallback = [p for p in SAFARI_IOS_PROFILES if p != exclude]
+        if fallback:
+            return random.choice(fallback)
     return random.choice(pool)
 
 
@@ -313,12 +319,13 @@ class _TransportBase:
         self._sync_profile_from_fingerprint()
         self.verify = get_ca_bundle() if verify is None else verify
         self.ip_rotations = 0
+        stable_pool = tuple(p for p in _STABLE_SAFARI_IOS_PROFILES if p in SAFARI_IOS_PROFILES) or SAFARI_IOS_PROFILES
         self.proxy_pool = ProxyPool(
             proxies=merged_proxies,
             change_url=self.proxy_change_url,
             min_interval=proxy_min_interval,
             cooldown_seconds=proxy_cooldown,
-            impersonate_pool=SAFARI_IOS_PROFILES if (self._auto_impersonate and not self._using_fp_impersonate) else None,
+            impersonate_pool=stable_pool if (self._auto_impersonate and not self._using_fp_impersonate) else None,
         )
         self._proxy_min_interval = proxy_min_interval
 
@@ -420,7 +427,7 @@ class _TransportBase:
             min_gap = (
                 max(0.0, float(self._proxy_min_interval))
                 if self._proxy_min_interval is not None
-                else 1.5 + random.uniform(0.15, 0.55)
+                else 3.5 + random.uniform(0.25, 0.85)
             )
             return max(0.0, min_gap - (now - last_ts))
 
@@ -433,6 +440,20 @@ class _TransportBase:
         else:
             min_gap = 0.35 + random.uniform(0.05, 0.15)
         return max(0.0, min_gap - (now - last_ts))
+
+    def _direct_waf_retry_plan(self, attempt: int) -> Tuple[bool, float]:
+        """Allow at most one fresh-session/TLS retry when no IP rotation is configured."""
+        if attempt >= 2 or self.max_retries <= 1:
+            return False, 0.0
+        return True, 4.0 + random.uniform(0.5, 1.5)
+
+    def _format_request_failure(
+        self, prefix: str, attempts_done: int, url: str, last_error: Optional[BaseException]
+    ) -> str:
+        """Build a concise request-failure message preserving the real attempt count and root cause."""
+        count = attempts_done or self.max_retries
+        cause = f" ({last_error})" if last_error else ""
+        return f"{prefix} after {count} attempt{'s' if count != 1 else ''}{cause}: {url}"
 
 
 class SyncHttpTransport(_TransportBase):
@@ -687,6 +708,7 @@ class SyncHttpTransport(_TransportBase):
     ) -> Any:
         last_error = None
         excluded_proxies: Set[str] = set()
+        attempts_done = 0
 
         for attempt in range(1, self.max_retries + 1):
             slot: Optional[ProxySlot] = None
@@ -698,6 +720,8 @@ class SyncHttpTransport(_TransportBase):
             else:
                 session = self._get_thread_session()
                 self._apply_adaptive_pacing()
+
+            attempts_done = attempt
 
             if self.cookies and hasattr(session, "cookies"):
                 session.cookies.update(self.cookies)
@@ -745,20 +769,31 @@ class SyncHttpTransport(_TransportBase):
                             return resp
                         elif not self.proxy_change_url:
                             from avito_sdk.mobileproxy import DEFAULT_FREE_TRIAL_URL
-                            delay = 1.5 * attempt + random.uniform(0.5, 1.5)
+                            self._discard_session_for_slot(slot)
+                            self._rotate_auto_impersonate()
+                            should_retry, delay = self._direct_waf_retry_plan(attempt)
                             logger.warning(
                                 f"[ProxyAudit] [WARN] Avito WAF block ({resp.status_code}) on {url}. "
                                 "Request made without mobile proxy IP rotation. "
                                 f"For reliable high-volume scraping, connect MobileProxy.space (trial: {DEFAULT_FREE_TRIAL_URL})."
                             )
+                            if not should_retry:
+                                break
                             time.sleep(delay)
                         continue
                     else:
                         if not allow_rotation:
                             return resp
-                        # Transient 403 rate burst: pause briefly and retry without rotating mobile proxy
-                        delay = 0.8 + random.uniform(0.2, 0.5)
-                        time.sleep(delay)
+                        # Transient 403 without IP rotation: reset session/profile cleanly, avoid hammering
+                        self._discard_session_for_slot(slot)
+                        self._rotate_auto_impersonate()
+                        if not self.proxy_change_url:
+                            should_retry, delay = self._direct_waf_retry_plan(attempt)
+                            if not should_retry:
+                                break
+                            time.sleep(delay)
+                        else:
+                            time.sleep(0.8 + random.uniform(0.2, 0.5))
                         continue
 
                 if resp.status_code == 404:
@@ -801,7 +836,7 @@ class SyncHttpTransport(_TransportBase):
                 delay = 1.0 * attempt + random.uniform(0.2, 0.8)
                 time.sleep(delay)
 
-        raise RuntimeError(f"HTTP request failed after {self.max_retries} attempts: {url}") from last_error
+        raise RuntimeError(self._format_request_failure("HTTP request failed", attempts_done, url, last_error)) from last_error
 
     def fetch_item_card(self, item_id: int) -> dict:
         """Fetch mobile JSON card for an item without causing unnecessary IP rotations."""
@@ -1041,6 +1076,7 @@ class AsyncHttpTransport(_TransportBase):
         import asyncio
         last_error = None
         excluded_proxies: Set[str] = set()
+        attempts_done = 0
 
         for attempt in range(1, self.max_retries + 1):
             slot: Optional[ProxySlot] = None
@@ -1052,6 +1088,8 @@ class AsyncHttpTransport(_TransportBase):
             else:
                 session = await self._get_session()
                 await self._apply_adaptive_pacing_async()
+
+            attempts_done = attempt
 
             if self.cookies and hasattr(session, "cookies"):
                 session.cookies.update(self.cookies)
@@ -1094,12 +1132,16 @@ class AsyncHttpTransport(_TransportBase):
                         return resp
                     elif not self.proxy_change_url:
                         from avito_sdk.mobileproxy import DEFAULT_FREE_TRIAL_URL
-                        delay = 1.5 * attempt + random.uniform(0.5, 1.5)
+                        await self._discard_session_for_slot(slot)
+                        self._rotate_auto_impersonate()
+                        should_retry, delay = self._direct_waf_retry_plan(attempt)
                         logger.warning(
                             f"Async request rate limited ({resp.status_code}) on {url}. "
                             f"Tip: Use real 4G/LTE mobile proxies from MobileProxy.space (Free 3h trial: {DEFAULT_FREE_TRIAL_URL}) "
-                            f"to avoid IP bans. Retrying in {delay:.1f}s"
+                            "to avoid IP bans."
                         )
+                        if not should_retry:
+                            break
                         await asyncio.sleep(delay)
                     continue
 
@@ -1141,7 +1183,9 @@ class AsyncHttpTransport(_TransportBase):
                     await self.rotate_proxy_ip()
                 await asyncio.sleep(1.0 * attempt + random.uniform(0.2, 0.8))
 
-        raise RuntimeError(f"Async HTTP request failed after {self.max_retries} attempts: {url}") from last_error
+        raise RuntimeError(
+            self._format_request_failure("Async HTTP request failed", attempts_done, url, last_error)
+        ) from last_error
 
     async def fetch_item_card(self, item_id: int) -> dict:
         url = f"https://m.avito.ru/api/1/card/items/{item_id}"

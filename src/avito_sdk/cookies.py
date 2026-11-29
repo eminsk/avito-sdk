@@ -164,7 +164,26 @@ class ExternalApiCookiesProvider:
         self.last_saved_at: Optional[float] = None
         self._unblock_attempts: int = 0
         self._ttl_seconds: float = 12 * 3600
+        self._blocked_until: float = 0.0
+        self._last_error: Optional[str] = None
         self._load_from_disk()
+
+    def cooldown_remaining(self) -> float:
+        """Seconds remaining before SPFA API requests should resume after a quota/auth failure."""
+        import time
+
+        return max(0.0, self._blocked_until - time.monotonic())
+
+    @property
+    def is_in_cooldown(self) -> bool:
+        """True when SPFA recently returned 401/403/429 and should not be hammered again yet."""
+        return self.cooldown_remaining() > 0.0
+
+    def _enter_cooldown(self, seconds: float, error_msg: str) -> None:
+        import time
+
+        self._last_error = error_msg
+        self._blocked_until = max(self._blocked_until, time.monotonic() + max(1.0, float(seconds)))
 
     def _apply_results(self, data: Dict[str, Any], saved_at: Optional[float] = None) -> None:
         if data.get("id") is not None:
@@ -191,6 +210,10 @@ class ExternalApiCookiesProvider:
     def purchase_new_cookies(self) -> Tuple[Dict[str, str], Optional[str]]:
         import time
         import requests
+
+        rem = self.cooldown_remaining()
+        if rem > 0:
+            raise RuntimeError(f"{self._last_error or 'SPFA cooldown active'} (cooldown {int(rem)}s)")
 
         self._unblock_attempts = 0
 
@@ -225,21 +248,34 @@ class ExternalApiCookiesProvider:
                 )
 
         if resp.status_code >= 400:
-            raise RuntimeError(f"SPFA HTTP {resp.status_code}: {_extract_error(resp)}")
+            err_msg = f"SPFA HTTP {resp.status_code}: {_extract_error(resp)}"
+            if resp.status_code in (401, 403):
+                self._enter_cooldown(max(60.0, float(self.purchase_cooldown or 600)), err_msg)
+            elif resp.status_code == 429:
+                self._enter_cooldown(max(30.0, min(float(self.purchase_cooldown or 120), 120.0)), err_msg)
+            raise RuntimeError(err_msg)
 
         payload = resp.json()
         if not payload.get("success"):
             detail = payload.get("message") or payload.get("error") or payload
-            raise RuntimeError(f"SPFA cookies service returned success=false: {detail}")
+            err_msg = f"SPFA cookies service returned success=false: {detail}"
+            self._enter_cooldown(60.0, err_msg)
+            raise RuntimeError(err_msg)
         data = payload.get("results", {}) or {}
         self.last_cookies = {}
         self.fingerprint = {}
+        self._blocked_until = 0.0
+        self._last_error = None
         self._apply_results(data, saved_at=time.time())
         return self.last_cookies or {}, self.user_agent
 
     def unblock_or_refresh(self) -> Tuple[Dict[str, str], Optional[str]]:
         import time
         import requests
+
+        rem = self.cooldown_remaining()
+        if rem > 0:
+            raise RuntimeError(f"{self._last_error or 'SPFA cooldown active'} (cooldown {int(rem)}s)")
 
         if not self.last_id or self._unblock_attempts >= 2:
             return self.purchase_new_cookies()
