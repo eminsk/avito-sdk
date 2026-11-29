@@ -17,6 +17,9 @@
   - `extract_catalog_items()` и `parse_raw_item()` теперь извлекают объявления из нового Beduin-формата `search.screenLayout.screenContent.main.params.screenFeed.items` (`itemSnippet`) даже при пустом `allItems`, а единый HTML-парсер (`extract_items_from_soup`) поддерживает как `[data-marker="item"]`, так и `serpGridFeed` (`snippetTitle` / `snippetPriceValue`) в sync/async клиентах.
   - Кнопка «Проверить прокси» проверяет реальный поисковый/каталожный URL вместо корневого рубрикатора `/rossiya`, корректно закрывает HTTP-клиент при сбоях, пропускает лишний запрос к `spfa.pro` при маскированном пароле `**` и сразу сообщает о `407` + необходимости заменить `**`.
   - В `SyncHttpTransport` / `AsyncHttpTransport` добавлен мягкий межинтервальный pacing для повторных запросов с прямого IP без задержки первого запроса.
+- **Обновление интерактивного Telegram-бота (`AvitoTelegramBot` / `TelegramNotifier`)**:
+  - Добавлены команды `/proxies` (настройка/очистка `ProxyPool`), `/tg_proxy` (отдельный прокси Telegram API на лету), `/proxy off` и обновлённый `/help` / `/code`.
+  - Статус-панель `/status`, `/proxy`, логи `_audit_proxy_status()` и прогресс-бары теперь точно различают `ProxyPool`, мобильный 4G-прокси, статичный прокси, прямой IP (`Safari iOS TLS`) и изолированный `tg_proxy` с полной маскировкой учётных данных.
 
 ## [0.4.8] - 2026-11-29
 

@@ -310,6 +310,7 @@ class AvitoClient:
         yielded_count = 0
         total_expected = limit or (max_pages * 30)
         use_mob_proxy = bool(self.transport.proxy)
+        pool_size = len(self.transport.proxy_pool) if self.transport.has_proxy_pool else 0
 
         progress_ids = {}
         if telegram_progress and self.notifier:
@@ -318,6 +319,7 @@ class AvitoClient:
                 total=total_expected,
                 use_mobile_proxy=use_mob_proxy,
                 workers=safe_workers,
+                proxy_pool_size=pool_size,
             )
 
         consecutive_empty = 0
@@ -411,6 +413,7 @@ class AvitoClient:
                             workers=safe_workers,
                             drops_count=drops_count,
                             ip_rotations=self.transport.ip_rotations,
+                            proxy_pool_size=pool_size,
                         )
 
                     if progress_callback:
@@ -439,6 +442,8 @@ class AvitoClient:
                     drops_count=drops_count,
                     ip_rotations=self.transport.ip_rotations,
                     excel_path=saved_report if collected_for_excel else None,
+                    workers=safe_workers,
+                    proxy_pool_size=pool_size,
                 )
             if progress_callback:
                 try:
@@ -491,6 +496,7 @@ class AvitoClient:
         results: List[Item] = []
         drops_count = 0
         use_mob_proxy = bool(self.transport.proxy)
+        pool_size = len(self.transport.proxy_pool) if self.transport.has_proxy_pool else 0
 
         if limit:
             needed_pages = max(1, (limit + 29) // 30)
@@ -506,6 +512,7 @@ class AvitoClient:
                 total=total_expected,
                 use_mobile_proxy=use_mob_proxy,
                 workers=safe_workers,
+                proxy_pool_size=pool_size,
             )
 
         consecutive_empty = 0
@@ -599,6 +606,7 @@ class AvitoClient:
                         workers=safe_workers,
                         drops_count=drops_count,
                         ip_rotations=self.transport.ip_rotations,
+                        proxy_pool_size=pool_size,
                     )
                 if progress_callback:
                     try:
@@ -620,6 +628,8 @@ class AvitoClient:
                     drops_count=drops_count,
                     ip_rotations=self.transport.ip_rotations,
                     excel_path=saved_report if results else None,
+                    workers=safe_workers,
+                    proxy_pool_size=pool_size,
                 )
             if progress_callback:
                 try:

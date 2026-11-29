@@ -4,8 +4,9 @@ python-avito-sdk (0.4.9-1) unstable; urgency=medium
     native Safari iOS profiles without header overrides, add ProxyPool with
     per-proxy pacing (>=4s), exponential WAF cooldown and failover retries,
     wire proxy_notifier/tg_proxy across config/client/CLI/Bot/MCP, support
-    Avito screenFeed/serpGridFeed listings and direct-IP pacing, and fix
-    GUI proxy checks against masked passwords and real search URLs.
+    Avito screenFeed/serpGridFeed listings and direct-IP pacing, upgrade
+    AvitoTelegramBot with /proxies and /tg_proxy management, and fix GUI
+    proxy checks against masked passwords and real search URLs.
 
  -- eminsk <M_N_Nik@yahoo.com>  Sun, 29 Nov 2026 15:40:00 +0000
 

@@ -247,11 +247,14 @@ class TelegramNotifier:
         """Register command list in Telegram client UI."""
         commands = [
             {"command": "start", "description": "🏠 Главное меню и статус"},
-            {"command": "code", "description": "💻 Готовый код для запуска (без лишнего)"},
             {"command": "search", "description": "🔍 Поиск объявлений с выгрузкой в Excel"},
+            {"command": "proxy", "description": "🌐 Настроить мобильный/серверный прокси (или off)"},
+            {"command": "proxies", "description": "🧩 Задать пул серверных прокси (ProxyPool)"},
+            {"command": "tg_proxy", "description": "✈️ Отдельный прокси для Telegram API (или off)"},
             {"command": "workers", "description": "🧵 Настройка потоков (1-2 для 1 модема)"},
             {"command": "limit", "description": "📦 Лимит объявлений (10..1000 шт, до 5000)"},
-            {"command": "status", "description": "📊 Состояние прокси и параметры сбора"},
+            {"command": "code", "description": "💻 Готовый код для запуска (без лишнего)"},
+            {"command": "status", "description": "📊 Состояние прокси, пула и параметры сбора"},
             {"command": "help", "description": "ℹ️ Инструкция и примеры"},
         ]
         try:
@@ -309,23 +312,52 @@ class TelegramNotifier:
 
             self._request_with_retries(_send_doc)
 
+    @staticmethod
+    def _format_progress_proxy(
+        use_mobile_proxy: bool,
+        ip_rotations: int = 0,
+        proxy_pool_size: int = 0,
+        active: bool = False,
+    ) -> str:
+        if proxy_pool_size > 1:
+            return f"ProxyPool ({proxy_pool_size} IP, >=4с/IP)"
+        if use_mobile_proxy:
+            return f"Активен (ротаций IP: {ip_rotations})" if active else "Подключен (Mobile / Proxy)"
+        return "Без прокси (Safari iOS TLS)"
+
+    @staticmethod
+    def _format_worker_mode(workers: int, proxy_pool_size: int = 0) -> str:
+        if proxy_pool_size > 1:
+            return f"{workers} (ProxyPool {proxy_pool_size} IP)"
+        if workers <= 2:
+            return f"{workers} (Safe Mode)"
+        if workers <= 4:
+            return f"{workers} (Fast Mode ⚡)"
+        return f"{workers} (Turbo Mode 🚀)"
+
     def start_progress(
         self,
         query: str,
         total: int = 0,
         use_mobile_proxy: bool = False,
         workers: int = 1,
+        proxy_pool_size: int = 0,
     ) -> Dict[str, int]:
         """Send an initial live progress bar message to Telegram."""
         import html
         bar = render_telegram_progress_bar(0, total)
-        proxy_status = "Подключен (Mobile 4G LTE)" if use_mobile_proxy else "Без прокси"
+        proxy_status = self._format_progress_proxy(
+            use_mobile_proxy=use_mobile_proxy,
+            proxy_pool_size=proxy_pool_size,
+            active=False,
+        )
+        worker_status = self._format_worker_mode(workers, proxy_pool_size=proxy_pool_size)
         text = (
             f"🚀 <b>Сбор данных с Авито</b>\n\n"
             f"🔍 <b>Запрос:</b> <code>{html.escape(query)}</code>\n"
             f"📊 <b>Прогресс:</b> {bar}\n\n"
-            f"🌐 <b>Мобильный прокси:</b> {proxy_status}\n"
-            f"🧵 <b>Потоков:</b> {workers} <i>(Safe Mode: 1 модем)</i>\n"
+            f"🌐 <b>Прокси:</b> {proxy_status}\n"
+            f"🧵 <b>Потоков:</b> {worker_status}\n"
             f"⚡ <i>Запуск сбора и обогащения характеристик...</i>"
         )
         return self.send_message(text, parse_mode="HTML")
@@ -340,16 +372,22 @@ class TelegramNotifier:
         workers: int = 1,
         drops_count: int = 0,
         ip_rotations: int = 0,
+        proxy_pool_size: int = 0,
     ) -> None:
         """Update the live progress bar message in Telegram."""
         import html
         bar = render_telegram_progress_bar(current, total)
-        proxy_status = f"Активен (ротаций IP: {ip_rotations})" if use_mobile_proxy else "Без прокси"
+        proxy_status = self._format_progress_proxy(
+            use_mobile_proxy=use_mobile_proxy,
+            ip_rotations=ip_rotations,
+            proxy_pool_size=proxy_pool_size,
+            active=True,
+        )
         text = (
             f"⏳ <b>Сбор данных с Авито в процессе...</b>\n\n"
             f"🔍 <b>Запрос:</b> <code>{html.escape(query)}</code>\n"
             f"📊 <b>Прогресс:</b> {bar}\n\n"
-            f"🌐 <b>Мобильный прокси:</b> {proxy_status}\n"
+            f"🌐 <b>Прокси:</b> {proxy_status}\n"
             f"🧵 <b>Потоков:</b> {workers}  |  📉 <b>Снижений цен:</b> {drops_count}\n"
             f"⚡ <i>Обогащение характеристик и запись в Excel...</i>"
         )
@@ -365,18 +403,26 @@ class TelegramNotifier:
         drops_count: int = 0,
         ip_rotations: int = 0,
         excel_path: Optional[Union[str, Path]] = None,
+        workers: int = 1,
+        proxy_pool_size: int = 0,
     ) -> None:
         """Mark the live progress bar as 100% complete and optionally upload the Excel file."""
         import html
         bar = render_telegram_progress_bar(total_found, max(total_found, 1))
-        proxy_status = f"Активен (ротаций IP: {ip_rotations})" if use_mobile_proxy else "Без прокси"
+        proxy_status = self._format_progress_proxy(
+            use_mobile_proxy=use_mobile_proxy,
+            ip_rotations=ip_rotations,
+            proxy_pool_size=proxy_pool_size,
+            active=True,
+        )
+        worker_status = self._format_worker_mode(workers, proxy_pool_size=proxy_pool_size)
         text = (
             f"✅ <b>Парсинг успешно завершён!</b>\n\n"
             f"🔍 <b>Запрос:</b> <code>{html.escape(query)}</code>\n"
             f"📊 <b>Прогресс:</b> {bar}\n\n"
             f"📉 <b>Снижений цен:</b> {drops_count}\n"
-            f"🌐 <b>Мобильный прокси:</b> {proxy_status}\n"
-            f"🧵 <b>Потоков:</b> Safe Mode (1 модем)\n\n"
+            f"🌐 <b>Прокси:</b> {proxy_status}\n"
+            f"🧵 <b>Потоков:</b> {worker_status}\n\n"
             f"📊 <i>Детальный отчёт с ценами и продавцами загружается ниже 👇</i>"
         )
         for cid, mid in progress_ids.items():
@@ -522,31 +568,89 @@ class AvitoTelegramBot:
         self._scrape_lock = threading.Lock()
         self._audit_proxy_status()
 
+    def _pool_urls(self) -> List[str]:
+        from avito_sdk.proxy_pool import parse_proxy_list
+
+        merged = parse_proxy_list(self.proxy)
+        for p in parse_proxy_list(self.proxies):
+            if p not in merged:
+                merged.append(p)
+        return merged
+
     def _masked_proxy(self) -> str:
-        if not self.proxy:
+        pool = self._pool_urls()
+        if not pool and not self.proxy:
             return "NOT CONNECTED (direct IP)"
         import re
-        return re.sub(r'://([^:\s]{1,3})[^:\s]*:([^@\s]+)@', r'://\1***:***@', self.proxy)
+
+        target = self.proxy or pool[0]
+        return re.sub(r'://([^:\s]{1,3})[^:\s]*:([^@\s]+)@', r'://\1***:***@', target)
+
+    def _worker_mode_label(self) -> str:
+        pool = self._pool_urls()
+        if len(pool) > 1:
+            return f"ProxyPool ({len(pool)} IP)"
+        if self.workers <= 2:
+            return "Safe Mode"
+        if self.workers <= 4:
+            return "Fast Mode ⚡"
+        return "Turbo Mode 🚀"
+
+    def _proxy_status_labels(self) -> Tuple[str, str, str]:
+        pool = self._pool_urls()
+        if len(pool) > 1:
+            proxy_state = f"✅ Пул прокси ({len(pool)} IP, cooldown + >=4с/IP)"
+            rot_state = "🔄 Failover + автоинтервал между IP"
+        elif self.proxy and self.proxy_change_url:
+            proxy_state = "✅ Подключен (Mobile 4G LTE)"
+            rot_state = "✅ Активна (URL ротации IP)"
+        elif self.proxy or len(pool) == 1:
+            proxy_state = "✅ Подключен (без ротации IP)"
+            rot_state = "❌ Не задана (статичный прокси)"
+        else:
+            proxy_state = "⚪ Не задан (прямой IP • Safari iOS TLS)"
+            rot_state = "—"
+
+        tg_state = "✅ Активен (изолированный прокси)" if self.tg_proxy else "⚪ Прямое подключение"
+        return proxy_state, rot_state, tg_state
+
+    def _proxy_mode_short(self) -> str:
+        pool = self._pool_urls()
+        if len(pool) > 1:
+            return f"ProxyPool ({len(pool)} IP)"
+        if self.proxy and self.proxy_change_url:
+            return "Mobile 4G LTE"
+        if self.proxy or len(pool) == 1:
+            return "Прокси активен"
+        return "Прямой IP (Safari TLS)"
 
     def _audit_proxy_status(self) -> None:
-        if self.proxy and self.proxy_change_url:
+        pool = self._pool_urls()
+        if len(pool) > 1:
+            logger.info(
+                f"[ProxyAudit] [OK] Proxy pool active in TelegramBot ({len(pool)} proxies, "
+                "per-proxy pacing & failover enabled)."
+            )
+        elif (self.proxy or len(pool) == 1) and self.proxy_change_url:
             logger.info(
                 f"[ProxyAudit] [OK] Mobile proxy connected and active "
                 f"({self._masked_proxy()}, IP rotation configured)."
             )
-        elif self.proxy:
+        elif self.proxy or len(pool) == 1:
             logger.warning(
                 f"[ProxyAudit] [WARN] Proxy connected without IP rotation ({self._masked_proxy()})! "
-                "Warning: Automatic IP change is required to prevent WAF rate-limiting."
+                "Warning: Automatic IP change or multi-proxy pool is recommended to prevent WAF rate-limiting."
             )
         else:
             logger.warning(
                 "[ProxyAudit] [WARN] Mobile proxy not connected (direct IP)! "
-                "Warning: Direct datacenter or residential IPs may be rate-limited by Avito."
+                "Using Safari iOS TLS; rapid bursts may hit IP rate limits."
             )
 
     def _main_keyboard(self) -> dict:
         enrich_icon = "✅ ВКЛ" if self.enrich_details else "❌ ВЫКЛ"
+        pool_count = len(self._pool_urls())
+        proxy_btn = f"🌐 Пул прокси ({pool_count})" if pool_count > 1 else "🌐 Прокси и пул"
         return {
             "inline_keyboard": [
                 [
@@ -559,7 +663,7 @@ class AvitoTelegramBot:
                 ],
                 [
                     {"text": f"📋 Характеристики: {enrich_icon}", "callback_data": "toggle_enrich"},
-                    {"text": "🌐 Мобильный прокси", "callback_data": "menu_proxy"},
+                    {"text": proxy_btn, "callback_data": "menu_proxy"},
                 ],
                 [
                     {"text": "💻 Готовый код для запуска", "callback_data": "menu_code"},
@@ -638,8 +742,8 @@ class AvitoTelegramBot:
         }
 
     def _status_text(self) -> str:
-        proxy_state = "✅ Подключен (Mobile 4G LTE)" if self.proxy else "❌ Не задан"
-        rot_state = "✅ Активна (MobileProxy.space)" if self.proxy_change_url else "❌ Не задана"
+        proxy_state, rot_state, tg_state = self._proxy_status_labels()
+        mode_label = self._worker_mode_label()
         enrich_state = "ВКЛ (глубокий сбор)" if self.enrich_details else "ВЫКЛ (только выдача)"
         chan_state = self.channel_id or "Текущий диалог"
         import html
@@ -659,76 +763,76 @@ class AvitoTelegramBot:
         return (
             "🤖 <b>Панель управления Avito SDK Bot</b>\n\n"
             f"{task_state}"
-            f"🌐 <b>Мобильный прокси:</b> {proxy_state}\n"
-            f"🔄 <b>Автосмена IP:</b> {rot_state}\n"
-            f"🧵 <b>Потоков (воркеров):</b> <code>{self.workers}</code> <i>(Safe Mode: 1 модем)</i>\n"
+            f"🌐 <b>Прокси Avito:</b> {proxy_state}\n"
+            f"🔄 <b>Ротация IP:</b> {rot_state}\n"
+            f"✈️ <b>Прокси Telegram:</b> {tg_state}\n"
+            f"🧵 <b>Потоков (воркеров):</b> <code>{self.workers}</code> <i>({mode_label})</i>\n"
             f"📦 <b>Лимит выдачи:</b> <code>{self.limit}</code> объявлений\n"
             f"📋 <b>Сбор характеристик:</b> {enrich_state}\n"
             f"📢 <b>Канал уведомлений:</b> {chan_state}\n"
-            "🔒 <b>Режим приватности:</b> Активен (данные прокси скрыты для видео)\n\n"
+            "🔒 <b>Режим приватности:</b> Активен (пароли и ключи скрыты)\n\n"
             "💡 <i>Отправьте любой поисковый запрос (например: <code>RTX 4090</code>) "
             "или прямую ссылку на каталог Авито — бот сразу запустит сбор и пришлёт Excel-отчёт!</i>"
         )
 
     def _proxy_info_text(self) -> str:
-        proxy_state = "✅ Подключен (Mobile 4G LTE)" if self.proxy else "❌ Не задан"
-        rot_state = "✅ Активна (MobileProxy.space)" if self.proxy_change_url else "❌ Не задана"
+        proxy_state, rot_state, tg_state = self._proxy_status_labels()
         return (
-            "🌐 <b>Управление мобильным прокси</b>\n\n"
-            f"• <b>Статус:</b> {proxy_state}\n"
-            f"• <b>Автоматическая ротация IP:</b> {rot_state}\n"
-            "• <b>Защита от банов:</b> ВКЛ (мгновенная ротация при SmartCaptcha/429)\n"
-            "• <b>Режим видеозаписи:</b> 🔒 Полная маскировка логинов, паролей и URL\n\n"
-            "💡 <b>Для смены прокси отправьте команду:</b>\n"
-            "<code>/proxy http://user:pass@host:port [url_ротации_ip]</code>"
+            "🌐 <b>Управление прокси и пулом IP</b>\n\n"
+            f"• <b>Прокси Avito:</b> {proxy_state}\n"
+            f"• <b>Ротация / Failover:</b> {rot_state}\n"
+            f"• <b>Прокси Telegram:</b> {tg_state}\n"
+            "• <b>TLS-движок:</b> Safari iOS (curl_cffi), пауза >=4с на IP в пуле и cooldown на 403/429/439\n"
+            "• <b>Приватность:</b> 🔒 Полная маскировка логинов, паролей и URL\n\n"
+            "💡 <b>Команды настройки:</b>\n"
+            "• Один / мобильный прокси: <code>/proxy user:pass@host:port [url_смены_ip]</code>\n"
+            "• Пул серверных прокси: <code>/proxies u1:p1@ip1:port, u2:p2@ip2:port</code>\n"
+            "• Прокси для Telegram: <code>/tg_proxy socks5://user:pass@host:port</code>\n"
+            "• Сбросить: <code>/proxy off</code>, <code>/proxies off</code> или <code>/tg_proxy off</code>"
         )
 
     def _code_text(self) -> str:
         return (
-            "💻 <b>Минимальный код для запуска (без лишнего boilerplate):</b>\n\n"
+            "💻 <b>Минимальный код для запуска (v0.4.9, без лишнего boilerplate):</b>\n\n"
             "📦 <b>1. Установка библиотеки:</b>\n"
-            "<code>uv add avito-sdk</code>\n"
-            "<i>или:</i> <code>pip install avito-sdk</code>\n\n"
-            "🚀 <b>2. Простой Python-код:</b>\n\n"
+            "<code>uv add \"avito-sdk[all]>=0.4.9\"</code>\n"
+            "<i>или:</i> <code>pip install -U \"avito-sdk[all]\"</code>\n\n"
+            "🚀 <b>2. Вариант с мобильным прокси или пулом прокси:</b>\n\n"
             "<pre><code class=\"language-python\">from avito_sdk import AvitoClient\n\n"
-            "# 1. Подключение (подставьте свои данные прокси)\n"
+            "# Нативный Safari iOS TLS включен по умолчанию (impersonate=\"auto\")\n"
             "client = AvitoClient(\n"
-            "    proxy=\"http://login:password@host:port\",\n"
-            "    proxy_change_url=\"https://changeip.mobileproxy.space/?proxy_key=...\",\n"
-            "    modems_count=1,\n"
+            "    proxies=[\"u1:p1@ip1:8000\", \"u2:p2@ip2:8000\"],  # или proxy + proxy_change_url\n"
+            "    tg_proxy=\"socks5://tg:pass@host:1080\",             # отдельный прокси для Telegram\n"
             ")\n\n"
-            "# 2. Поиск по запросу (или по прямой ссылке на каталог Авито)\n"
+            "# Поиск по запросу (или прямой ссылке на каталог Авито)\n"
             "for item in client.search(\"RTX 4090\", limit=10, show_progress=True):\n"
-            "    print(f\"{item.title} | {item.price:,} ₽\")\n"
-            "    print(f\"Ссылка: {item.url}\")\n"
-            "    print(f\"Продавец: {item.seller_name} | Просмотров: {item.total_views}\")\n\n"
-            "# 3. Либо выгрузка по ссылке сразу в Excel (.xlsx)\n"
+            "    print(f\"{item.title} | {item.price:,} ₽ | {item.url}\")\n\n"
+            "# Выгрузка по ссылке сразу в Excel (.xlsx)\n"
             "client.scrape_url(\n"
             "    url=\"https://www.avito.ru/moskva/noutbuki?cd=1\",\n"
             "    limit=30,\n"
             "    enrich_details=True,\n"
             "    excel_path=\"noutbuki.xlsx\",\n"
             ")</code></pre>\n\n"
-            "💡 <i>Код полностью готов к работе, не содержит лишних main-функций и автоматически меняет IP при капче!</i>"
+            "💡 <i>Пул сам держит >=4с на IP и уводит 403/429/439 в cooldown с failover на следующий прокси!</i>"
         )
 
     def _help_text(self) -> str:
         return (
-            "📖 <b>Инструкция по использованию Avito SDK Bot</b>\n\n"
-            "1️⃣ <b>Быстрый поиск:</b>\n"
-            "Просто напишите в чат любой текст для поиска:\n"
-            "• <code>RTX 4090</code>\n"
-            "• <code>ноутбук lenovo legion 5</code>\n"
-            "• <code>iphone 15 pro max 256</code>\n\n"
-            "2️⃣ <b>Поиск по ссылке с фильтрами:</b>\n"
-            "Настройте фильтры на Авито (город, цена, сортировка) и отправьте ссылку:\n"
-            "• <code>https://m.avito.ru/moskva/noutbuki?...</code>\n\n"
-            "3️⃣ <b>Контроль потоков (/workers):</b>\n"
-            "Для 1 мобильного модема безопасно использовать <b>до 2 потоков</b>. "
-            "Это ускоряет сбор в 2 раза и на 100% исключает баны Avito WAF.\n\n"
-            "4️⃣ <b>Экспорт данных:</b>\n"
-            "По окончании сбора бот автоматически формирует и присылает детальный "
-            "файл Excel (.xlsx) с ценами, продавцами, характеристиками и ссылками."
+            "📖 <b>Инструкция по использованию Avito SDK Bot (v0.4.9)</b>\n\n"
+            "1️⃣ <b>Быстрый поиск и пакетный сбор:</b>\n"
+            "Отправьте запрос (<code>RTX 4090</code>) или несколько ссылок с новой строки — "
+            "бот соберёт все страницы и пришлёт готовые <code>.xlsx</code>.\n\n"
+            "2️⃣ <b>Мобильный прокси, пул серверных или прямой IP:</b>\n"
+            "• <code>/proxy user:pass@host:port [url_ротации]</code> — мобильный / одиночный прокси\n"
+            "• <code>/proxies u1:p1@ip1:port, u2:p2@ip2:port</code> — пул прокси (<code>ProxyPool</code>)\n"
+            "• <code>/tg_proxy socks5://...</code> — отдельный прокси только для Telegram API\n\n"
+            "3️⃣ <b>Потоки и лимит:</b>\n"
+            "• <code>/workers 2</code> — 1–2 для 1 модема; 4–16 для пула прокси\n"
+            "• <code>/limit 100</code> — лимит объявлений на задачу (до 5000)\n\n"
+            "4️⃣ <b>Статус и код:</b>\n"
+            "• <code>/status</code> — текущее состояние прокси и задач\n"
+            "• <code>/code</code> — минимальный Python-код под SDK"
         )
 
     def _make_notifier(self, chat_id: Union[str, int]) -> TelegramNotifier:
@@ -841,6 +945,33 @@ class AvitoTelegramBot:
         finally:
             client.close()
 
+    def _workers_info_text(self) -> str:
+        mode_desc = self._worker_mode_label()
+        return (
+            "🧵 <b>Настройка параллельных потоков</b>\n\n"
+            f"Текущее значение: <b>{self.workers} воркеров</b> ({mode_desc})\n\n"
+            "• <b>1-2 потока (Safe Mode):</b> Идеальная стабильность для 1 мобильного модема.\n"
+            "• <b>4 потока (Fast Mode):</b> Ускорение сбора в 2 раза с адаптивным микро-сглаживанием.\n"
+            "• <b>8 потоков (Turbo Mode):</b> Для 2+ модемов или пула серверных прокси (<code>ProxyPool</code>).\n\n"
+            "💡 <i>Также можно задать любое число командой:</i> <code>/workers 4</code>"
+        )
+
+    def _busy_scraping_text(self) -> str:
+        import html
+
+        bar = render_telegram_progress_bar(self._current_collected, self._current_limit or self.limit)
+        if self._total_links > 1:
+            link_info = f"🔗 <b>Текущая задача ({self._current_link_idx}/{self._total_links}):</b>\n<code>{html.escape(self._current_url[:50])}...</code>\n\n"
+        else:
+            link_info = f"🔍 <b>Запрос:</b> <code>{html.escape(self._current_task_info[:50])}</code>\n\n"
+        return (
+            f"⏳ <b>Сбор данных выполняется прямо сейчас:</b>\n\n"
+            f"{link_info}"
+            f"📊 <b>Прогресс:</b> {bar}\n"
+            f"🧵 <b>Воркеров:</b> {self.workers} ({self._worker_mode_label()})  |  🌐 <b>{self._proxy_mode_short()}</b>\n\n"
+            "💡 <i>Сбор продолжается в фоне. По завершению каждой ссылки бот сразу присылает Excel-отчёт сюда в чат!</i>"
+        )
+
     def handle_callback(self, cb: dict) -> None:
         cb_id = str(cb.get("id", ""))
         msg = cb.get("message") or {}
@@ -859,32 +990,14 @@ class AvitoTelegramBot:
 
         if data == "menu_workers":
             notifier.answer_callback(cb_id)
-            mode_desc = "Safe Mode" if self.workers <= 2 else ("Fast Mode ⚡" if self.workers <= 4 else "Turbo Mode 🚀")
-            text = (
-                "🧵 <b>Настройка параллельных потоков</b>\n\n"
-                f"Текущее значение: <b>{self.workers} воркеров</b> ({mode_desc})\n\n"
-                "• <b>1-2 потока (Safe Mode):</b> Идеальная стабильность для 1 мобильного модема.\n"
-                "• <b>4 потока (Fast Mode):</b> Ускорение сбора в 2 раза с адаптивным микро-сглаживанием.\n"
-                "• <b>8 потоков (Turbo Mode):</b> Максимальная скорость для быстрых 4G-каналов.\n\n"
-                "💡 <i>Также можно задать любое число командой:</i> <code>/workers 4</code>"
-            )
-            notifier.edit_message(chat_id, mid, text, parse_mode="HTML", reply_markup=self._workers_keyboard())
+            notifier.edit_message(chat_id, mid, self._workers_info_text(), parse_mode="HTML", reply_markup=self._workers_keyboard())
             return
 
         if data.startswith("set_workers:"):
             num = int(data.split(":")[1])
             self.workers = min(max(1, num), 16)
-            mode_desc = "Safe Mode" if self.workers <= 2 else ("Fast Mode ⚡" if self.workers <= 4 else "Turbo Mode 🚀")
-            notifier.answer_callback(cb_id, text=f"✅ Установлено: {self.workers} воркеров ({mode_desc})")
-            text = (
-                "🧵 <b>Настройка параллельных потоков</b>\n\n"
-                f"Текущее значение: <b>{self.workers} воркеров</b> ({mode_desc})\n\n"
-                "• <b>1-2 потока (Safe Mode):</b> Идеальная стабильность для 1 мобильного модема.\n"
-                "• <b>4 потока (Fast Mode):</b> Ускорение сбора в 2 раза с адаптивным микро-сглаживанием.\n"
-                "• <b>8 потоков (Turbo Mode):</b> Максимальная скорость для быстрых 4G-каналов.\n\n"
-                "💡 <i>Также можно задать любое число командой:</i> <code>/workers 4</code>"
-            )
-            notifier.edit_message(chat_id, mid, text, parse_mode="HTML", reply_markup=self._workers_keyboard())
+            notifier.answer_callback(cb_id, text=f"✅ Установлено: {self.workers} воркеров ({self._worker_mode_label()})")
+            notifier.edit_message(chat_id, mid, self._workers_info_text(), parse_mode="HTML", reply_markup=self._workers_keyboard())
             return
 
         if data == "faq_workers":
@@ -994,59 +1107,160 @@ class AvitoTelegramBot:
 
         notifier = self._make_notifier(chat_id)
 
-        if text.startswith("/code"):
+        cmd = text.split(None, 1)[0].split("@")[0].lower()
+
+        if cmd == "/code":
             notifier.send_message(self._code_text(), parse_mode="HTML", reply_markup=self._back_keyboard())
             return
 
-        if text.startswith("/start") or text.startswith("/help") or text.startswith("/status"):
+        if cmd == "/help":
+            notifier.send_message(self._help_text(), parse_mode="HTML", reply_markup=self._back_keyboard())
+            return
+
+        if cmd in ("/start", "/status"):
             notifier.send_message(self._status_text(), parse_mode="HTML", reply_markup=self._main_keyboard())
             return
 
-        if text.startswith("/proxy"):
+        if cmd == "/proxies":
+            raw_arg = text[len(text.split(None, 1)[0]):].strip()
+            if not raw_arg:
+                notifier.send_message(self._proxy_info_text(), parse_mode="HTML", reply_markup=self._back_keyboard())
+                return
+            if raw_arg.lower() in ("off", "clear", "none", "reset", "-"):
+                self.proxies = None
+                self._audit_proxy_status()
+                notifier.send_message(
+                    "✅ <b>Пул прокси очищен.</b>\n"
+                    f"🌐 <b>Текущий режим:</b> {self._proxy_mode_short()}",
+                    parse_mode="HTML",
+                    reply_markup=self._main_keyboard(),
+                )
+                return
+
+            from avito_sdk.proxy_pool import parse_proxy_list
+
+            normalized_list = parse_proxy_list(raw_arg.replace(" ", "\n"))
+            if not normalized_list:
+                notifier.send_message(
+                    "❌ Не удалось распознать ни одного прокси. Передайте список через запятую или с новой строки.",
+                    parse_mode="HTML",
+                )
+                return
+            self.proxies = normalized_list
+            self._audit_proxy_status()
+            notifier.send_message(
+                f"✅ <b>Пул прокси (ProxyPool) настроен — {len(normalized_list)} IP!</b>\n\n"
+                "• <b>Интервал на IP:</b> >= 4 сек (LRU-балансировка)\n"
+                "• <b>Защита от 403/429/439:</b> экспоненциальный cooldown + failover\n"
+                "🔒 <b>Приватность:</b> учётные данные прокси скрыты.",
+                parse_mode="HTML",
+                reply_markup=self._main_keyboard(),
+            )
+            return
+
+        if cmd == "/tg_proxy":
+            parts = text.split(None, 1)
+            raw_arg = parts[1].strip() if len(parts) > 1 else ""
+            if not raw_arg:
+                _, _, tg_state = self._proxy_status_labels()
+                notifier.send_message(
+                    f"✈️ <b>Прокси Telegram:</b> {tg_state}\n\n"
+                    "💡 Задать: <code>/tg_proxy socks5://user:pass@host:1080</code>\n"
+                    "💡 Отключить: <code>/tg_proxy off</code>",
+                    parse_mode="HTML",
+                    reply_markup=self._back_keyboard(),
+                )
+                return
+            if raw_arg.lower() in ("off", "clear", "none", "reset", "-"):
+                self.tg_proxy = None
+                self._tg_proxies = None
+                notifier.send_message(
+                    "✅ <b>Отдельный прокси Telegram отключён</b> (используется прямое подключение).",
+                    parse_mode="HTML",
+                    reply_markup=self._main_keyboard(),
+                )
+                return
+            norm_tg = normalize_proxy(raw_arg)
+            self.tg_proxy = norm_tg
+            self._tg_proxies = {"http": norm_tg, "https": norm_tg} if norm_tg else None
+            notifier.send_message(
+                "✅ <b>Отдельный прокси для Telegram API подключён!</b>\n"
+                "🔒 <b>Приватность:</b> логин и пароль скрыты.",
+                parse_mode="HTML",
+                reply_markup=self._main_keyboard(),
+            )
+            return
+
+        if cmd == "/proxy":
             parts = text.split()
             if len(parts) >= 2:
-                self.proxy = parts[1]
+                arg1 = parts[1].strip()
+                if arg1.lower() in ("off", "clear", "none", "reset", "-"):
+                    self.proxy = None
+                    self.proxy_change_url = None
+                    self._audit_proxy_status()
+                    notifier.send_message(
+                        "✅ <b>Одиночный/мобильный прокси отключён.</b>\n"
+                        f"🌐 <b>Текущий режим:</b> {self._proxy_mode_short()}",
+                        parse_mode="HTML",
+                        reply_markup=self._main_keyboard(),
+                    )
+                    return
+
+                raw_rest = text[len(parts[0]):].strip()
+                if ("\n" in raw_rest or "," in raw_rest) and "changeip" not in raw_rest:
+                    from avito_sdk.proxy_pool import parse_proxy_list
+
+                    multi = parse_proxy_list(raw_rest)
+                    if len(multi) > 1:
+                        self.proxies = multi
+                        self.proxy = None
+                        self._audit_proxy_status()
+                        notifier.send_message(
+                            f"✅ <b>Пул прокси настроен ({len(multi)} IP)!</b>\n"
+                            "🔒 <b>Приватность:</b> учётные данные прокси скрыты.",
+                            parse_mode="HTML",
+                            reply_markup=self._main_keyboard(),
+                        )
+                        return
+
+                self.proxy = arg1
                 if len(parts) >= 3:
                     self.proxy_change_url = parts[2]
-                rot_str = "✅ Активна" if self.proxy_change_url else "❌ Не настроена"
+                self._audit_proxy_status()
+                proxy_state, rot_state, _ = self._proxy_status_labels()
                 notifier.send_message(
-                    "✅ <b>Мобильный прокси успешно настроен и защищён!</b>\n\n"
-                    "🌐 <b>Статус:</b> Подключен (Mobile 4G LTE)\n"
-                    f"🔄 <b>Автосмена IP:</b> {rot_str}\n"
+                    "✅ <b>Прокси успешно настроен и защищён!</b>\n\n"
+                    f"🌐 <b>Статус:</b> {proxy_state}\n"
+                    f"🔄 <b>Ротация IP:</b> {rot_state}\n"
                     "🔒 <b>Безопасность:</b> Учётные данные и ключи скрыты для видеозаписи.",
                     parse_mode="HTML",
                     reply_markup=self._main_keyboard(),
                 )
             else:
-                notifier.send_message(
-                    "💡 <b>Использование:</b>\n<code>/proxy http://user:pass@ip:port [url_ротации]</code>",
-                    parse_mode="HTML",
-                )
+                notifier.send_message(self._proxy_info_text(), parse_mode="HTML", reply_markup=self._back_keyboard())
             return
 
-        if text.startswith("/workers"):
+        if cmd == "/workers":
             parts = text.split()
             if len(parts) >= 2 and parts[1].isdigit():
                 requested = max(1, min(int(parts[1]), 16))
                 self.workers = requested
-                mode_desc = "Safe Mode" if self.workers <= 2 else ("Fast Mode ⚡" if self.workers <= 4 else "Turbo Mode 🚀")
                 notifier.send_message(
-                    f"✅ <b>Число воркеров установлено: {self.workers}</b> ({mode_desc})\n\n"
-                    f"💡 <i>Включено микро-сглаживание задержек между параллельными запросами для защиты от банов.</i>",
+                    f"✅ <b>Число воркеров установлено: {self.workers}</b> ({self._worker_mode_label()})\n\n"
+                    "💡 <i>Включено адаптивное сглаживание задержек между запросами для защиты от банов.</i>",
                     parse_mode="HTML",
                     reply_markup=self._workers_keyboard(),
                 )
             else:
-                mode_desc = "Safe Mode" if self.workers <= 2 else ("Fast Mode ⚡" if self.workers <= 4 else "Turbo Mode 🚀")
                 notifier.send_message(
-                    f"🧵 Текущее число воркеров: <b>{self.workers}</b> ({mode_desc})\n"
-                    f"Доступно от 1 до 16 потоков: <code>/workers 4</code> или <code>/workers 8</code>",
+                    self._workers_info_text(),
                     parse_mode="HTML",
                     reply_markup=self._workers_keyboard(),
                 )
             return
 
-        if text.startswith("/limit"):
+        if cmd == "/limit":
             parts = text.split()
             if len(parts) >= 2 and parts[1].isdigit():
                 self.limit = max(1, min(int(parts[1]), 5000))
@@ -1055,7 +1269,7 @@ class AvitoTelegramBot:
                 notifier.send_message(f"📦 Текущий лимит: <b>{self.limit}</b>", parse_mode="HTML", reply_markup=self._limit_keyboard())
             return
 
-        query = text[len("/search"):].strip() if text.startswith("/search") else text
+        query = text[len("/search"):].strip() if cmd == "/search" else text
         if not query or query.startswith("/"):
             return
 
@@ -1082,19 +1296,7 @@ class AvitoTelegramBot:
         if len(targets) > 1:
             with self._scrape_lock:
                 if self._is_scraping:
-                    bar = render_telegram_progress_bar(self._current_collected, self._current_limit or self.limit)
-                    if self._total_links > 1:
-                        link_info = f"🔗 <b>Текущая задача ({self._current_link_idx}/{self._total_links}):</b>\n<code>{html.escape(self._current_url[:50])}...</code>\n\n"
-                    else:
-                        link_info = f"🔍 <b>Запрос:</b> <code>{html.escape(self._current_task_info[:50])}</code>\n\n"
-                    notifier.send_message(
-                        f"⏳ <b>Сбор данных выполняется прямо сейчас:</b>\n\n"
-                        f"{link_info}"
-                        f"📊 <b>Прогресс:</b> {bar}\n"
-                        f"🧵 <b>Воркеров:</b> {self.workers} (Safe Mode)  |  🌐 <b>4G LTE:</b> активен\n\n"
-                        f"💡 <i>Сбор продолжается в фоне. По завершению каждой ссылки бот сразу присылает Excel-отчёт сюда в чат!</i>",
-                        parse_mode="HTML",
-                    )
+                    notifier.send_message(self._busy_scraping_text(), parse_mode="HTML")
                     return
                 self._is_scraping = True
                 self._current_task_info = f"Пакетный сбор {len(targets)} {target_type} (по {self.limit} шт, {self.workers} воркеров)"
@@ -1132,14 +1334,17 @@ class AvitoTelegramBot:
                 if len(current_target) > 60:
                     target_preview += "..."
 
+                mode_label = self._worker_mode_label()
+                proxy_label = self._proxy_mode_short()
+
                 if is_finished:
                     return (
                         f"🎉 <b>Пакетный сбор успешно завершён!</b>\n\n"
                         f"📊 <b>Общий прогресс ({total_links}/{total_links}):</b>\n"
                         f"{overall_bar} <b>100%</b> ({grand_collected} объявлений из {total_links} ссылок)\n\n"
-                        f"🧵 <b>Потоков:</b> {self.workers} воркеров (Safe Mode)\n"
-                        f"🔄 <b>Ротаций IP:</b> {rotations}\n"
-                        f"📁 <i>Все сформированные файлы Excel (.xlsx) загружены выше в чат 👆</i>"
+                        f"🧵 <b>Потоков:</b> {self.workers} ({mode_label})\n"
+                        f"🌐 <b>Режим:</b> {proxy_label}  |  🔄 <b>Ротаций IP:</b> {rotations}\n"
+                        "📁 <i>Все сформированные файлы Excel (.xlsx) загружены выше в чат 👆</i>"
                     )
 
                 return (
@@ -1149,9 +1354,9 @@ class AvitoTelegramBot:
                     f"🔗 <b>2. Текущая задача [{current_idx}/{total_links}]:</b>\n"
                     f"<code>{target_preview}</code>\n"
                     f"{curr_bar} <b>{curr_pct}%</b> ({current_collected} / {curr_target_limit} объявлений)\n\n"
-                    f"🧵 <b>Режим:</b> {self.workers} воркеров (Safe Mode: адаптивная защита)\n"
-                    f"🌐 <b>Мобильный прокси:</b> Активен (ротаций IP: {rotations})\n"
-                    f"⚡ <i>Файл Excel (.xlsx) загружается в чат сразу по завершению каждой ссылки!</i>"
+                    f"🧵 <b>Режим:</b> {self.workers} воркеров ({mode_label})\n"
+                    f"🌐 <b>Прокси:</b> {proxy_label} (ротаций IP: {rotations})\n"
+                    "⚡ <i>Файл Excel (.xlsx) загружается в чат сразу по завершению каждой ссылки!</i>"
                 )
 
             init_msg = notifier.send_message(
@@ -1320,19 +1525,7 @@ class AvitoTelegramBot:
         target = targets[0]
         with self._scrape_lock:
             if self._is_scraping:
-                bar = render_telegram_progress_bar(self._current_collected, self._current_limit or self.limit)
-                if self._total_links > 1:
-                    link_info = f"🔗 <b>Текущая ссылка ({self._current_link_idx}/{self._total_links}):</b>\n<code>{html.escape(self._current_url[:50])}...</code>\n\n"
-                else:
-                    link_info = f"🔍 <b>Запрос:</b> <code>{html.escape(self._current_task_info[:50])}</code>\n\n"
-                notifier.send_message(
-                    f"⏳ <b>Сбор данных выполняется прямо сейчас:</b>\n\n"
-                    f"{link_info}"
-                    f"📊 <b>Прогресс:</b> {bar}\n"
-                    f"🧵 <b>Воркеров:</b> {self.workers}  |  🌐 <b>4G LTE:</b> активен\n\n"
-                    f"💡 <i>Сбор продолжается в фоне. По завершению бот сразу пришлёт Excel-отчёт сюда в чат!</i>",
-                    parse_mode="HTML",
-                )
+                notifier.send_message(self._busy_scraping_text(), parse_mode="HTML")
                 return
             self._is_scraping = True
             self._current_task_info = target[:60]

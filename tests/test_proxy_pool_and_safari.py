@@ -391,3 +391,54 @@ def test_cli_mcp_bot_async_and_gui_pool_tg_proxy_wiring(monkeypatch, tmp_path):
     gcfg.save()
     reloaded = GUIConfig.load()
     assert reloaded.proxies_text == "u1:p1@1.1.1.1:8000\nu2:p2@2.2.2.2:8000"
+
+
+def test_telegram_bot_v049_commands_and_progress(monkeypatch):
+    from avito_sdk.telegram import TelegramNotifier
+
+    sent = []
+    edited = []
+    monkeypatch.setattr(
+        TelegramNotifier,
+        "send_message",
+        lambda self, text, **kw: sent.append(text) or {c: 101 for c in self.chat_ids},
+    )
+    monkeypatch.setattr(
+        TelegramNotifier,
+        "edit_message",
+        lambda self, cid, mid, text, **kw: edited.append(text),
+    )
+
+    # Progress cards render ProxyPool and direct Safari TLS cleanly without leaking raw proxies
+    notifier = TelegramNotifier(bot_token="123:TOK", chat_id="777")
+    pids = notifier.start_progress("thinkpad", total=10, use_mobile_proxy=True, workers=3, proxy_pool_size=4)
+    assert "ProxyPool (4 IP" in sent[-1]
+    notifier.finish_progress(pids, "thinkpad", total_found=10, use_mobile_proxy=False, workers=1, proxy_pool_size=0)
+    assert "Safari iOS TLS" in edited[-1]
+
+    # AvitoTelegramBot /proxies, /tg_proxy, /proxy off, /help, /code commands
+    bot = AvitoTelegramBot(bot_token="123:BOT")
+    bot.handle_update({"message": {"chat": {"id": 777}, "text": "/proxies u1:p1@1.1.1.1:8000, u2:p2@2.2.2.2:8000"}})
+    assert len(bot._pool_urls()) == 2
+    assert "ProxyPool" in sent[-1]
+    assert "p1" not in sent[-1] and "p2" not in sent[-1]
+
+    bot.handle_update({"message": {"chat": {"id": 777}, "text": "/tg_proxy socks5://tg:secret@9.9.9.9:1080"}})
+    assert bot.tg_proxy == "socks5://tg:secret@9.9.9.9:1080"
+    assert bot._tg_proxies["https"] == "socks5://tg:secret@9.9.9.9:1080"
+    assert "secret" not in sent[-1]
+
+    bot.handle_update({"message": {"chat": {"id": 777}, "text": "/help"}})
+    assert "/proxies" in sent[-1] and "/tg_proxy" in sent[-1]
+
+    bot.handle_update({"message": {"chat": {"id": 777}, "text": "/code"}})
+    assert "proxies=" in sent[-1] and "tg_proxy=" in sent[-1]
+
+    bot.handle_update({"message": {"chat": {"id": 777}, "text": "/proxy off"}})
+    assert bot.proxy is None and bot.proxy_change_url is None
+
+    bot.handle_update({"message": {"chat": {"id": 777}, "text": "/proxies off"}})
+    assert bot._pool_urls() == []
+
+    bot.handle_update({"message": {"chat": {"id": 777}, "text": "/tg_proxy off"}})
+    assert bot.tg_proxy is None and bot._tg_proxies is None
