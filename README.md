@@ -6,7 +6,7 @@
   <b>Высокопроизводительный парсер Avito, автономный Desktop GUI (Windows .exe), интерактивный Telegram-бот, мониторинг цен, CLI и MCP-сервер.</b>
 </p>
 
-[![Релиз](https://img.shields.io/badge/релиз-v0.4.10-0969da.svg?style=flat&logo=github)](https://github.com/eminsk/avito-sdk/releases/tag/v0.4.10)
+[![Релиз](https://img.shields.io/badge/релиз-v0.4.11-0969da.svg?style=flat&logo=github)](https://github.com/eminsk/avito-sdk/releases/tag/v0.4.11)
 [![Документация RU/EN](https://img.shields.io/badge/Документация-RU_%2F_EN-00f0ff.svg?style=flat&logo=readthedocs&logoColor=white)](https://eminsk.github.io/avito-sdk.html)
 [![Glama MCP Server](https://glama.ai/mcp/servers/eminsk/avito-sdk/badges/score.svg)](https://glama.ai/mcp/servers/eminsk/avito-sdk)
 [![Бесплатный тест прокси 3 часа](https://img.shields.io/badge/Прокси_без_VPN-Тест_3_часа_бесплатно-00C853?style=flat&logo=cloudflare&logoColor=white)](https://mobileproxy.rent/user.html?free&p=279117)
@@ -14,7 +14,7 @@
 [![Скачивания PyPI](https://img.shields.io/pypi/dm/avito-sdk.svg?style=flat&logo=pypi)](https://pypi.org/project/avito-sdk/)
 [![Python](https://img.shields.io/badge/python-3.8%20--%203.16+%20%7C%20PyPy%20%7C%20No--GIL-3776AB.svg?style=flat&logo=python&logoColor=white)](https://pypi.org/project/avito-sdk/)
 [![uv](https://img.shields.io/badge/uv-package%20manager-DE5FE9.svg?style=flat)](https://github.com/astral-sh/uv)
-[![Тесты](https://img.shields.io/badge/pytest-107%20passed-2ea44f.svg?style=flat&logo=pytest&logoColor=white)](https://github.com/eminsk/avito-sdk/tree/main/tests)
+[![Тесты](https://img.shields.io/badge/pytest-117%20passed-2ea44f.svg?style=flat&logo=pytest&logoColor=white)](https://github.com/eminsk/avito-sdk/tree/main/tests)
 [![Desktop GUI](https://img.shields.io/badge/Desktop%20GUI-Windows%20.exe%20%7C%20CustomTkinter-blueviolet.svg?style=flat)](https://github.com/eminsk/avito-sdk#desktop-gui)
 [![MCP](https://img.shields.io/badge/MCP-3%20инструмента%20JSON--RPC%202.0-00C853.svg?style=flat)](https://github.com/eminsk/avito-sdk#mcp-server-for-ai-agents)
 [![Telegram Канал](https://img.shields.io/badge/Telegram_Канал-@avito__sdk__pro-26A5E4?style=flat&logo=telegram&logoColor=white)](https://t.me/avito_sdk_pro)
@@ -80,11 +80,11 @@ uv run python run_gui.py
 ```
 
 ### Возможности и вкладки интерфейса:
-- 🔍 **Мониторинг**: одновременный опрос нескольких ссылок Авито, фильтры цен (Мин/Макс), белые и чёрные списки слов, настраиваемый интервал с рандомизацией (джиттером).
-- ⚡ **Живая лента**: карточки новых лотов в реальном времени с отображением местоположения (`item.location`), индикатором падения цены (`📉 -...`) и кнопкой *«Открыть на Avito ↗»*.
+- 🔍 **Мониторинг и снайпинг**: одновременный опрос нескольких ссылок Авито (`?s=104`), фильтры цен и **максимального возраста (мин)**, белый список, **раздельный ЧС в заголовке и в описании** (`ЧС только в названии` / `ЧС только в описании`) + режим `Точные слова (или =слово)`, ЧС продавцов, двухэтапная дозагрузка полных описаний/параметров только для свежих кандидатов, сохранение истории в SQLite и кнопка **`🧹 Сбросить историю (seen)`**. Настройки `storage/gui_config.json` совместимы с Linux VPS (`avito-sdk monitor gui_config.json`).
+- ⚡ **Живая лента и Telegram-карточки**: выбор **1 главное фото** или **Альбом до 3–4 фото**, полная карточка (старая/новая цена, бейджи `📌 Бронь`/`🢁`, возраст «N мин назад», адрес, просмотры, продавец, характеристики и фрагмент описания с UTF-16 защитой лимита 1024 знака), кнопка *«Открыть на Avito ↗»*.
 - 📊 **Экспорт в Excel**: сохранение всей живой ленты в красиво отформатированный `.xlsx` с кликабельными ссылками.
-- 🌐 **Прокси и Сессия**: строка одиночного прокси, многострочное поле для пула серверных прокси (`ProxyPool`), кнопка **«🔍 Проверить прокси»** с замером пинга (мс) и статистикой пула, ротация `MobileProxy.rent`, опциональный ключ `spfa_api_key`.
-- ✈️ **Telegram**: отправка карточек и Excel-отчётов вашему боту, поддержка **изолированного прокси для Telegram** (чтобы не конфликтовать с VPN и РКН) и кнопка тестовой отправки.
+- 🌐 **Прокси и Сессия**: строка одиночного прокси, многострочное поле для пула серверных прокси (`ProxyPool`), кнопка **«🔍 Проверить прокси»** с замером пинга (мс) и диагностикой пула, ротация `MobileProxy.rent`, опциональный ключ `spfa_api_key`.
+- ✈️ **Telegram**: отправка на один или **несколько `Chat ID` через запятую**, нативный **SOCKS5 (`pysocks`)** и HTTP **отдельный прокси только для `api.telegram.org`** (оставляйте пустым, если Telegram открывается напрямую), тестовая кнопка с подробной диагностикой ошибок (`401`, `/start`, `SOCKS5`) и предпросмотром богатой карточки.
 - 📋 **Журнал событий и ☕ Донат**: лог проверок, смены IP и статусов в реальном времени, а также кнопки канала [@avito_sdk_pro](https://t.me/avito_sdk_pro) и поддержки проекта прямо в интерфейсе.
 
 <p align="center">
@@ -106,7 +106,7 @@ uv run python run_gui.py
 ### PyPI (`uv` / `pip`)
 
 ```bash
-# Базовая библиотека, CLI (avito-sdk / avito-parser) и MCP-сервер (avito-mcp)
+# Базовая библиотека (включая SOCKS5 через pysocks), CLI (avito-sdk / avito-parser) и MCP-сервер (avito-mcp)
 uv add avito-sdk
 # или: pip install avito-sdk
 
@@ -132,8 +132,10 @@ conda install -c conda-forge avito-sdk
 
 ---
 
-## 🌟 Что нового в версиях 0.4.7 – 0.4.10
+## 🌟 Что нового в версиях 0.4.7 – 0.4.11
 
+- ⚡ **Снайпинг 24/7 (GUI & VPS), раздельный ЧС, богатые фото-карточки в Telegram и парсер `freeForm` (`v0.4.11`)**:
+  двухэтапная фильтрация перед дозагрузкой карточек (`AdsFilter.matches_preliminary`), раздельные чёрные списки для заголовка и описания (`=слово`, `whole_words`, `seller_blacklist`, `max_age` / `max_age_minutes`), сортировка по дате (`s=104`), альбомы до 10 фото в Telegram с UTF-16 защитой лимита 1024 символа, нативный `pysocks` для SOCKS5-прокси, парсер карточек `m.avito.ru` `freeForm` (`addressLabel`, `oldPrice`, `sortTimeGrid`, `sellerAndRatingSellerLabel`) и headless-демон `avito-sdk monitor` с импортом `gui_config.json`.
 - 🛡️ **Устойчивость прямого IP без прокси, SPFA cooldown и стабильные TLS-профили (`v0.4.10`)**:
   - В автовыборе `Safari iOS TLS` приоритет отдан проверенным профилям **`safari184_ios`** и **`safari180_ios`**; при `403/429/439 WAF` без пула и ротации IP сессия сбрасывается, профиль переключается, и выполняется максимум 1 чистый повтор (без 3-кратного шторма по одному IP).
   - Добавлен мягкий pacing прямого IP (`3.5с + джиттер`) и прерываемая пауза между ссылками в Desktop GUI (`~6.4–7.6с` + `8с` остывания при `429/439`).
@@ -374,11 +376,46 @@ bot = AvitoTelegramBot(
 bot.run_polling()
 ```
 
+### 9. Двухэтапный снайпинг 24/7, раздельный ЧС и фото-карточки в Telegram
+
+Специально для быстрого выкупа свежих объявлений `AvitoClient.monitor()` сначала фильтрует выдачу по быстрым полям ленты (`AdsFilter.matches_preliminary()`), а тяжёлую дозагрузку карточки (`enrich_details=True` — полное описание, характеристики, просмотры и все фото) запускает **только для новых или подешевевших кандидатов**:
+
+```python
+from avito_sdk import AdsFilter, AvitoClient
+
+f = AdsFilter(
+    min_price=10_000,
+    max_price=50_000,
+    max_age=900,  # не старше 15 минут (в секундах)
+    white_keywords=["smartmi", "dyson"],
+    title_black_keywords=["чехол", "коробка", "ремонт", "=бу"],
+    description_black_keywords=["дефект", "без торга", "не включается"],
+    seller_blacklist=["ПерекупStore"],
+    whole_words=True,
+    only_new_or_changed=True,
+)
+
+with AvitoClient(
+    proxies="proxies.txt",
+    tg_token="123456:BOT_TOKEN",
+    tg_chat_id="111111111, -1002222222222",  # один или несколько Chat ID
+    tg_proxy="",                              # пусто на VPS без блокировок Telegram
+    tg_max_photos=3,                          # 1 = главное фото, 2..10 = медиа-альбом
+) as client:
+    client.monitor(
+        urls=["https://www.avito.ru/all/bytovaya_tehnika?q=dyson&s=104"],
+        ads_filter=f,
+        interval_sec=25,
+        seed_initial=True,   # первый проход сохраняет базу, уведомляет со второго цикла
+        enrich_details=True,
+    )
+```
+
 ---
 
 ## 💻 Консольная утилита (CLI)
 
-После установки доступны команды `avito-sdk`, `avito-parser`, `avito` и `avito-mcp`:
+После установки доступны команды `avito-sdk`, `avito-parser`, `avito` (**8 подкоманд**: `search`, `bot`, `item`, `drops`, `config`, `init-config`, `monitor`, `mcp`) и GUI `avito-gui`:
 
 ```bash
 # Быстрый поиск с сохранением в Excel:
@@ -403,7 +440,14 @@ avito-sdk bot --tg-token "123456:ABC..." \
   --tg-proxy "socks5://user:pass@host:1080" \
   --workers 4
 
-# Запуск сценария из готового config.toml:
+# Запуск сценария из готового config.toml или 24/7 снайпинг на VPS:
+avito-sdk init-config config.toml
+avito-sdk monitor config.toml
+# Или перенесите настройки прямо из Desktop GUI (storage/gui_config.json):
+avito-sdk monitor gui_config.json
+# Однократный прогон (или CLI-флаги без конфига):
+avito-sdk monitor --url "https://www.avito.ru/all/bytovaya_tehnika?q=dyson&s=104" --max-price 50000 --max-age 900 --black-title "чехол,коробка" --black-desc "дефект" --tg-token "ТОКЕН" --tg-chat-id "CHAT_ID" --tg-photos 3 --once
+
 avito-sdk config config.toml
 
 # Просмотр детальной карточки объявления и списка снижений цен:
@@ -429,7 +473,7 @@ avito-mcp --proxy "http://user:pass@ip:port" --proxy-change-url "https://..."
 
 | Инструмент | Описание | Основные параметры |
 | :--- | :--- | :--- |
-| `avito_search` | Поиск на Авито с фильтрами цен, ключевыми словами и экспортом в Excel | `query`, `region`, `min_price`, `max_price`, `limit`, `enrich_details`, `excel_path` |
+| `avito_search` | Поиск на Авито с фильтрами снайпинга, сортировкой по дате и экспортом в Excel | `query`, `region`, `sort` (`date`/`price_asc`/`price_desc`/`default`), `min_price`, `max_price`, `white_keywords`, `black_keywords`, `title_black_keywords`, `description_black_keywords`, `seller_blacklist`, `max_age`, `whole_words`, `ignore_reserved`, `only_new_or_changed`, `enrich_details`, `limit`, `max_pages`, `excel_path` |
 | `avito_get_item` | Полный сбор карточки товара (характеристики, описание, продавец, просмотры) | `item_id` |
 | `avito_price_drops` | Список товаров со сниженной ценой или история изменения цены | `item_id` (опционально) |
 
@@ -478,13 +522,66 @@ avito-mcp --proxy "http://user:pass@ip:port" --proxy-change-url "https://..."
 
 ---
 
+## ☁️ Запуск 24/7 на Linux VPS (вместо GitHub Actions)
+
+Для быстрого снайпинга выгоднее держать парсер на **VPS**, а не в GitHub Actions:
+- на GitHub Actions расписание cron срабатывает раз в 5–15+ минут (карточку успеют забрать), а датацентровые IP GitHub часто режет WAF Авито;
+- на **VPS** команда `avito-sdk monitor` крутится 24/7 с циклом 15–30 сек, потребляет ~30–40 МБ RAM, хранит историю цен в SQLite (`avito_prices.db`) и шлёт фото-алерты в Telegram мгновенно.
+
+```bash
+# 1. Установка на Ubuntu/Debian VPS (через uv)
+curl -LsSf https://astral.sh/uv/install.sh | sh
+uv tool install "avito-sdk[all]"
+
+# 2. Создайте config.toml (или просто скопируйте storage/gui_config.json с Windows ПК)
+avito-sdk init-config config.toml
+nano config.toml
+# Важно: поле tg_proxy оставьте ПУСТЫМ (""), если с VPS открывается Telegram;
+# прокси для Авито прописывайте в proxy_string / proxies!
+# У своего Telegram-бота обязательно нажмите /start перед запуском.
+
+# 3. Быстрый пробный прогон (1 цикл без бесконечного ожидания):
+avito-sdk monitor config.toml --once
+
+# 4. Постоянный запуск в фоне через tmux (или настройте systemd ниже):
+tmux new -s avito
+avito-sdk monitor config.toml
+# Отключиться от tmux, оставив мониторинг работать: Ctrl+B, затем D
+```
+
+Готовый **`systemd`-сервис** для автозапуска при перезагрузке сервера (`/etc/systemd/system/avito-monitor.service`):
+
+```ini
+[Unit]
+Description=Avito SDK Pro 24/7 Monitor
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/avito-monitor
+ExecStart=/root/.local/bin/avito-sdk monitor /opt/avito-monitor/config.toml
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now avito-monitor
+sudo journalctl -u avito-monitor -f
+```
+
+---
+
 ## 🧪 Автотесты (`pytest`)
 
 ```bash
 uv run --with pytest pytest -v
 ```
 
-**107 автотестов** успешно проходят на всех актуальных версиях Python (CPython 3.8–3.16, No-GIL 3.13t–3.16t, PyPy 3.8–3.12).
+**117 автотестов** успешно проходят на всех актуальных версиях Python (CPython 3.8–3.16, No-GIL 3.13t–3.16t, PyPy 3.8–3.12).
 
 ---
 

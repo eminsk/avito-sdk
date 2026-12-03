@@ -15,7 +15,7 @@ import threading
 import time
 import webbrowser
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
@@ -33,10 +33,12 @@ from avito_sdk.cookies import (
     parse_proxy_config,
 )
 from avito_sdk.export import to_excel, to_json
+from avito_sdk.filters import AdsFilter, evaluate_and_process_feed_items
 from avito_sdk.http import CURL_CFFI_AVAILABLE
 from avito_sdk.mobileproxy import DEFAULT_FREE_TRIAL_URL, DEFAULT_REFERRAL_URL
 from avito_sdk.models import Item
-from avito_sdk.telegram import TelegramNotifier
+from avito_sdk.telegram import TelegramNotifier, format_published_age
+from avito_sdk.tracker import PriceTracker
 
 logger = logging.getLogger("avito_sdk.gui")
 
@@ -170,8 +172,13 @@ class GUIConfig:
         self.interval_sec: int = 30
         self.min_price: str = ""
         self.max_price: str = "5000"
+        self.max_age_minutes: str = ""
         self.white_keywords: str = ""
         self.black_keywords: str = ""
+        self.title_black_keywords: str = ""
+        self.description_black_keywords: str = ""
+        self.seller_blacklist: str = ""
+        self.whole_words: bool = False
         self.proxy_string: str = ""
         self.proxies_text: str = ""
         self.proxy_change_url: str = ""
@@ -181,7 +188,10 @@ class GUIConfig:
         self.tg_proxy: str = ""
         self.tg_notify: bool = True
         self.tg_only_text: bool = False
+        self.tg_max_photos: int = 1
         self.only_new: bool = True
+        self.persist_seen: bool = True
+        self.enrich_details: bool = True
         self.track_price_drops: bool = True
 
     @classmethod
@@ -213,6 +223,73 @@ class GUIConfig:
             logger.warning(f"Failed to save gui_config.json: {e}")
 
 
+def build_gui_ads_filter(cfg: GUIConfig) -> AdsFilter:
+    """Construct an ``AdsFilter`` instance from persistent GUI settings."""
+    min_p = int(cfg.min_price) if str(cfg.min_price).strip().isdigit() else None
+    max_p = int(cfg.max_price) if str(cfg.max_price).strip().isdigit() else None
+    max_age_min = int(cfg.max_age_minutes) if str(cfg.max_age_minutes).strip().isdigit() else 0
+    return AdsFilter(
+        min_price=min_p,
+        max_price=max_p,
+        white_keywords=cfg.white_keywords or None,
+        black_keywords=cfg.black_keywords or None,
+        title_black_keywords=cfg.title_black_keywords or None,
+        description_black_keywords=cfg.description_black_keywords or None,
+        seller_blacklist=cfg.seller_blacklist or None,
+        max_age=max_age_min * 60 if max_age_min > 0 else None,
+        whole_words=bool(getattr(cfg, "whole_words", False)),
+    )
+
+
+_TG_PHOTO_MODE_CHOICES = [
+    ("1 главное фото", 1),
+    ("Альбом до 3 фото", 3),
+    ("Альбом до 4 фото", 4),
+]
+
+
+def _tg_photo_label_for_count(count: int) -> str:
+    for label, val in _TG_PHOTO_MODE_CHOICES:
+        if int(count) <= val:
+            return label
+    return _TG_PHOTO_MODE_CHOICES[-1][0]
+
+
+def classify_telegram_error(exc: Exception, has_tg_proxy: bool = False) -> tuple[str, str]:
+    """Classify a Telegram API / proxy error into a clear, actionable GUI status message."""
+    msg = str(exc or "").lower()
+    if "401" in msg or "unauthorized" in msg:
+        return "Статус: ❌ Неверный Telegram Bot Token (401)", "#ef4444"
+    if "chat not found" in msg:
+        return "Статус: ❌ Чат не найден — откройте бота и нажмите /start (или проверьте Chat ID)", "#ef4444"
+    if "bot was blocked" in msg or "user is deactivated" in msg:
+        return "Статус: ❌ Пользователь заблокировал бота", "#ef4444"
+    if "not enough rights" in msg or "have no rights" in msg or "member" in msg and "kicked" in msg:
+        return "Статус: ❌ У бота нет прав писать в этот канал/чат", "#ef4444"
+    if "407" in msg or "proxy auth" in msg:
+        return "Статус: ❌ Ошибка авторизации tg_proxy (407)", "#ef4444"
+    if "socks" in msg:
+        return "Статус: ❌ Ошибка SOCKS5 tg_proxy — проверьте формат или оставьте поле пустым", "#ef4444"
+    if any(tok in msg for tok in ("proxyerror", "unable to connect to proxy", "connection aborted", "connection refused")):
+        if has_tg_proxy:
+            return "Статус: ❌ Прокси Telegram недоступен (оставьте пустым, если Telegram работает без VPN)", "#ef4444"
+        return "Статус: ❌ Нет соединения с api.telegram.org (нужен рабочий tg_proxy)", "#ef4444"
+    if "timed out" in msg or "timeout" in msg:
+        if has_tg_proxy:
+            return "Статус: ❌ Таймаут через tg_proxy (попробуйте очистить поле tg_proxy)", "#ef4444"
+        return "Статус: ❌ Таймаут подключения к api.telegram.org", "#ef4444"
+    short = str(exc or "Ошибка отправки").strip().splitlines()[0][:72]
+    return f"Статус: ❌ {short}", "#ef4444"
+
+
+def _tg_photo_count_from_label(label: str) -> int:
+    for lbl, val in _TG_PHOTO_MODE_CHOICES:
+        if lbl == label:
+            return val
+    digits = "".join(ch for ch in str(label) if ch.isdigit())
+    return max(1, min(10, int(digits))) if digits else 1
+
+
 class AvitoGUIApp:
     """Main desktop application window built on CustomTkinter."""
 
@@ -227,8 +304,8 @@ class AvitoGUIApp:
 
         self.root = ctk.CTk()
         self.root.title("Avito SDK Pro — Мониторинг & Снайпинг Объявлений")
-        self.root.geometry("1120x760")
-        self.root.minsize(960, 640)
+        self.root.geometry("1160x800")
+        self.root.minsize(980, 680)
 
         # Windows Taskbar AppUserModelID (ensures custom icon appears on taskbar)
         if sys.platform.startswith("win"):
@@ -444,44 +521,82 @@ class AvitoGUIApp:
         )
         lbl_urls.pack(anchor="w", padx=4, pady=(0, 4))
 
-        self.txt_urls = ctk.CTkTextbox(col_left, height=180, font=ctk.CTkFont(size=12))
-        self.txt_urls.pack(fill="x", padx=4, pady=(0, 10))
+        self.txt_urls = ctk.CTkTextbox(col_left, height=130, font=ctk.CTkFont(size=12))
+        self.txt_urls.pack(fill="x", padx=4, pady=(0, 8))
 
         # Filters Row
         filter_card = ctk.CTkFrame(col_left, fg_color="#0f172a", corner_radius=8)
-        filter_card.pack(fill="x", padx=4, pady=5)
+        filter_card.pack(fill="x", padx=4, pady=4)
 
         lbl_filters = ctk.CTkLabel(
-            filter_card, text="Фильтры цен и ключевых слов:", font=ctk.CTkFont(size=12, weight="bold")
+            filter_card,
+            text="Фильтры снайпинга (цена, свежесть, белый и раздельный чёрный список):",
+            font=ctk.CTkFont(size=12, weight="bold"),
         )
         lbl_filters.pack(anchor="w", padx=12, pady=(8, 4))
 
         price_row = ctk.CTkFrame(filter_card, fg_color="transparent")
-        price_row.pack(fill="x", padx=10, pady=4)
+        price_row.pack(fill="x", padx=10, pady=3)
 
         self.ent_min_price = self._make_labeled_entry(
-            price_row, "Мин. цена (₽):", "Например: 500", width=160
+            price_row, "Мин. цена (₽):", "Например: 500", width=135
         )
         self.ent_max_price = self._make_labeled_entry(
-            price_row, "Макс. цена (₽):", "Например: 5000", width=160
+            price_row, "Макс. цена (₽):", "Например: 5000", width=135
+        )
+        self.ent_max_age_min = self._make_labeled_entry(
+            price_row, "Макс. возраст (мин):", "Пусто = все (напр. 15)", width=155
         )
 
         kw_row = ctk.CTkFrame(filter_card, fg_color="transparent")
-        kw_row.pack(fill="x", padx=10, pady=(4, 10))
+        kw_row.pack(fill="x", padx=10, pady=3)
 
         self.ent_white_kw = self._make_labeled_entry(
-            kw_row, "Белый список слов (через запятую):", "Например: smartmi, новый", expand=True
+            kw_row, "Белый список (обяз. слова):", "Например: smartmi, новый", expand=True
         )
         self.ent_black_kw = self._make_labeled_entry(
-            kw_row, "Минус-слова / Чёрный список:", "Например: запчасти, сломан, фильтр", expand=True
+            kw_row, "Общий ЧС (название + описание):", "Например: под восстановление", expand=True
         )
 
+        split_kw_row = ctk.CTkFrame(filter_card, fg_color="transparent")
+        split_kw_row.pack(fill="x", padx=10, pady=3)
+
+        self.ent_title_black_kw = self._make_labeled_entry(
+            split_kw_row,
+            "ЧС только в названии:",
+            "Например: чехол, коробка, ремонт",
+            expand=True,
+        )
+        self.ent_desc_black_kw = self._make_labeled_entry(
+            split_kw_row,
+            "ЧС только в описании:",
+            "Например: без торга, дефект, не включается",
+            expand=True,
+        )
+
+        seller_row = ctk.CTkFrame(filter_card, fg_color="transparent")
+        seller_row.pack(fill="x", padx=10, pady=(3, 10))
+
+        self.ent_seller_black = self._make_labeled_entry(
+            seller_row,
+            "ЧС продавцов (имя или ID, через запятую):",
+            "Например: ПерекупStore, user_hash_123",
+            expand=True,
+        )
+        self.chk_whole_words = ctk.CTkCheckBox(
+            seller_row,
+            text="Точные слова (или =слово)",
+            onvalue=True,
+            offvalue=False,
+        )
+        self.chk_whole_words.pack(side="right", padx=(10, 4), pady=(14, 0))
+
         # Right side: Control buttons & settings
-        col_right = ctk.CTkFrame(tab, width=320, fg_color="#0f172a", corner_radius=10)
+        col_right = ctk.CTkFrame(tab, width=330, fg_color="#0f172a", corner_radius=10)
         col_right.pack(side="right", fill="y", padx=10, pady=10)
 
         lbl_params = ctk.CTkLabel(
-            col_right, text="Параметры работы", font=ctk.CTkFont(size=14, weight="bold")
+            col_right, text="Параметры снайпинга", font=ctk.CTkFont(size=14, weight="bold")
         )
         lbl_params.pack(anchor="w", padx=16, pady=(14, 8))
 
@@ -490,29 +605,44 @@ class AvitoGUIApp:
 
         self.combo_interval = ctk.CTkComboBox(
             col_right,
-            values=["15", "30", "45", "60", "120", "300"],
+            values=["10", "15", "30", "45", "60", "120", "300"],
             width=260,
         )
         self.combo_interval.set("30")
-        self.combo_interval.pack(padx=16, pady=(0, 10))
+        self.combo_interval.pack(padx=16, pady=(0, 8))
 
         self.chk_only_new = ctk.CTkCheckBox(
             col_right, text="Только новые объявления", onvalue=True, offvalue=False
         )
         self.chk_only_new.select()
-        self.chk_only_new.pack(anchor="w", padx=16, pady=6)
+        self.chk_only_new.pack(anchor="w", padx=16, pady=5)
+
+        self.chk_persist_seen = ctk.CTkCheckBox(
+            col_right, text="Помнить историю (SQLite)", onvalue=True, offvalue=False
+        )
+        self.chk_persist_seen.select()
+        self.chk_persist_seen.pack(anchor="w", padx=16, pady=5)
+
+        self.chk_enrich_details = ctk.CTkCheckBox(
+            col_right,
+            text="Догружать описание/параметры/фото",
+            onvalue=True,
+            offvalue=False,
+        )
+        self.chk_enrich_details.select()
+        self.chk_enrich_details.pack(anchor="w", padx=16, pady=5)
 
         self.chk_price_drops = ctk.CTkCheckBox(
             col_right, text="Отслеживать падение цен (📉)", onvalue=True, offvalue=False
         )
         self.chk_price_drops.select()
-        self.chk_price_drops.pack(anchor="w", padx=16, pady=6)
+        self.chk_price_drops.pack(anchor="w", padx=16, pady=5)
 
         self.chk_tg_notify = ctk.CTkCheckBox(
             col_right, text="Слать алерты в Telegram", onvalue=True, offvalue=False
         )
         self.chk_tg_notify.select()
-        self.chk_tg_notify.pack(anchor="w", padx=16, pady=6)
+        self.chk_tg_notify.pack(anchor="w", padx=16, pady=5)
 
         # Action Buttons
         self.btn_start = ctk.CTkButton(
@@ -521,10 +651,10 @@ class AvitoGUIApp:
             font=ctk.CTkFont(size=14, weight="bold"),
             fg_color="#16a34a",
             hover_color="#15803d",
-            height=46,
+            height=44,
             command=self.start_monitoring,
         )
-        self.btn_start.pack(fill="x", padx=16, pady=(24, 8))
+        self.btn_start.pack(fill="x", padx=16, pady=(16, 8))
 
         self.btn_stop = ctk.CTkButton(
             col_right,
@@ -532,11 +662,22 @@ class AvitoGUIApp:
             font=ctk.CTkFont(size=14, weight="bold"),
             fg_color="#dc2626",
             hover_color="#b91c1c",
-            height=40,
+            height=38,
             state="disabled",
             command=self.stop_monitoring,
         )
-        self.btn_stop.pack(fill="x", padx=16, pady=(0, 14))
+        self.btn_stop.pack(fill="x", padx=16, pady=(0, 8))
+
+        self.btn_reset_history = ctk.CTkButton(
+            col_right,
+            text="🧹 Сбросить историю (seen)",
+            font=ctk.CTkFont(size=12),
+            fg_color="#334155",
+            hover_color="#475569",
+            height=32,
+            command=self._reset_seen_history,
+        )
+        self.btn_reset_history.pack(fill="x", padx=16, pady=(0, 12))
 
     def _build_feed_tab(self) -> None:
         tab = self.tab_feed
@@ -746,20 +887,39 @@ class AvitoGUIApp:
 
         lbl_tg_proxy = ctk.CTkLabel(
             card,
-            text="Отдельный прокси для Telegram (нужен, если в вашей сети заблокирован api.telegram.org):",
+            text="Прокси ТОЛЬКО для api.telegram.org (оставьте ПУСТЫМ, если Telegram работает без VPN; прокси для Авито задаётся на вкладке 🌐 Прокси):",
             font=ctk.CTkFont(size=12),
+            wraplength=760,
+            justify="left",
         )
         lbl_tg_proxy.pack(anchor="w", padx=20, pady=(4, 2))
 
         self.ent_tg_proxy = ctk.CTkEntry(
-            card, placeholder_text="логин:пароль@хост:порт (или оставить пустым, если Telegram доступен)", width=550
+            card, placeholder_text="Оставьте пустым, если не требуется (или socks5://user:pass@host:1080)", width=550
         )
         self.ent_tg_proxy.pack(anchor="w", padx=20, pady=(0, 14))
 
         self.chk_tg_text_only = ctk.CTkCheckBox(
             card, text="Присылать только текст без изображений", onvalue=True, offvalue=False
         )
-        self.chk_tg_text_only.pack(anchor="w", padx=20, pady=(0, 16))
+        self.chk_tg_text_only.pack(anchor="w", padx=20, pady=(0, 10))
+
+        photo_row = ctk.CTkFrame(card, fg_color="transparent")
+        photo_row.pack(fill="x", padx=20, pady=(0, 14))
+
+        ctk.CTkLabel(
+            photo_row,
+            text="Фото в уведомлении Telegram:",
+            font=ctk.CTkFont(size=12, weight="bold"),
+        ).pack(side="left", padx=(0, 12))
+
+        self.combo_tg_photos = ctk.CTkComboBox(
+            photo_row,
+            values=[lbl for lbl, _ in _TG_PHOTO_MODE_CHOICES],
+            width=210,
+        )
+        self.combo_tg_photos.set(_TG_PHOTO_MODE_CHOICES[0][0])
+        self.combo_tg_photos.pack(side="left")
 
         # Test TG Button
         btn_row = ctk.CTkFrame(card, fg_color="transparent")
@@ -776,7 +936,12 @@ class AvitoGUIApp:
         self.btn_test_tg.pack(side="left", padx=(0, 12))
 
         self.lbl_tg_status = ctk.CTkLabel(
-            btn_row, text="Статус: Не проверялся", font=ctk.CTkFont(size=12), text_color="#94a3b8"
+            btn_row,
+            text="Статус: Не проверялся",
+            font=ctk.CTkFont(size=12),
+            text_color="#94a3b8",
+            wraplength=420,
+            justify="left",
         )
         self.lbl_tg_status.pack(side="left", padx=6)
 
@@ -828,8 +993,12 @@ class AvitoGUIApp:
         self.combo_interval.set(str(self.config.interval_sec))
         self.ent_min_price.insert(0, str(self.config.min_price or ""))
         self.ent_max_price.insert(0, str(self.config.max_price or ""))
+        self.ent_max_age_min.insert(0, str(getattr(self.config, "max_age_minutes", "") or ""))
         self.ent_white_kw.insert(0, str(self.config.white_keywords or ""))
         self.ent_black_kw.insert(0, str(self.config.black_keywords or ""))
+        self.ent_title_black_kw.insert(0, str(getattr(self.config, "title_black_keywords", "") or ""))
+        self.ent_desc_black_kw.insert(0, str(getattr(self.config, "description_black_keywords", "") or ""))
+        self.ent_seller_black.insert(0, str(getattr(self.config, "seller_blacklist", "") or ""))
 
         self.ent_proxy_str.insert(0, str(self.config.proxy_string or ""))
         if self.config.proxies_text:
@@ -840,11 +1009,27 @@ class AvitoGUIApp:
         self.ent_tg_token.insert(0, str(self.config.tg_token or ""))
         self.ent_tg_chat_id.insert(0, str(self.config.tg_chat_id or ""))
         self.ent_tg_proxy.insert(0, str(self.config.tg_proxy or ""))
+        self.combo_tg_photos.set(_tg_photo_label_for_count(getattr(self.config, "tg_max_photos", 1)))
 
         if self.config.only_new:
             self.chk_only_new.select()
         else:
             self.chk_only_new.deselect()
+
+        if getattr(self.config, "persist_seen", True):
+            self.chk_persist_seen.select()
+        else:
+            self.chk_persist_seen.deselect()
+
+        if getattr(self.config, "enrich_details", True):
+            self.chk_enrich_details.select()
+        else:
+            self.chk_enrich_details.deselect()
+
+        if getattr(self.config, "whole_words", False):
+            self.chk_whole_words.select()
+        else:
+            self.chk_whole_words.deselect()
 
         if self.config.track_price_drops:
             self.chk_price_drops.select()
@@ -872,8 +1057,13 @@ class AvitoGUIApp:
 
         self.config.min_price = self.ent_min_price.get().strip()
         self.config.max_price = self.ent_max_price.get().strip()
+        self.config.max_age_minutes = self.ent_max_age_min.get().strip()
         self.config.white_keywords = self.ent_white_kw.get().strip()
         self.config.black_keywords = self.ent_black_kw.get().strip()
+        self.config.title_black_keywords = self.ent_title_black_kw.get().strip()
+        self.config.description_black_keywords = self.ent_desc_black_kw.get().strip()
+        self.config.seller_blacklist = self.ent_seller_black.get().strip()
+        self.config.whole_words = bool(self.chk_whole_words.get())
 
         self.config.proxy_string = self.ent_proxy_str.get().strip()
         self.config.proxies_text = self.txt_proxies.get("1.0", "end").strip()
@@ -883,8 +1073,11 @@ class AvitoGUIApp:
         self.config.tg_token = self.ent_tg_token.get().strip()
         self.config.tg_chat_id = self.ent_tg_chat_id.get().strip()
         self.config.tg_proxy = self.ent_tg_proxy.get().strip()
+        self.config.tg_max_photos = _tg_photo_count_from_label(self.combo_tg_photos.get())
 
         self.config.only_new = bool(self.chk_only_new.get())
+        self.config.persist_seen = bool(self.chk_persist_seen.get())
+        self.config.enrich_details = bool(self.chk_enrich_details.get())
         self.config.track_price_drops = bool(self.chk_price_drops.get())
         self.config.tg_notify = bool(self.chk_tg_notify.get())
         self.config.tg_only_text = bool(self.chk_tg_text_only.get())
@@ -936,6 +1129,19 @@ class AvitoGUIApp:
         self.stats_found = 0
         self.lbl_stats_found.configure(text="📦 Найдено лотов: 0")
 
+    def _reset_seen_history(self) -> None:
+        self.seen_ids.clear()
+        self.seen_prices.clear()
+        state_file = _get_base_dir() / "storage" / "gui_state.json"
+        db_file = _get_base_dir() / "storage" / "avito_prices.db"
+        for p in (state_file, db_file):
+            try:
+                if p.exists():
+                    p.unlink()
+            except Exception as e:
+                logger.warning(f"Could not delete {p.name}: {e}")
+        self.log("🧹 История просмотренных объявлений и кэш цен сброшены.")
+
     def _add_item_card(self, item: Item) -> None:
         card = ctk.CTkFrame(self.feed_scroll, fg_color="#1e293b", corner_radius=8)
         card.pack(fill="x", padx=4, pady=4)
@@ -944,8 +1150,16 @@ class AvitoGUIApp:
         row_top.pack(fill="x", padx=10, pady=(6, 2))
 
         time_str = datetime.now().strftime("%H:%M:%S")
+        left_badges = [f"⏱️ {time_str}"]
+        age_str = format_published_age(getattr(item, "published_at", None))
+        if age_str:
+            left_badges.append(f"🕒 {age_str}")
+        if getattr(item, "is_reserved", False):
+            left_badges.append("📌 Бронь")
+        if item.images:
+            left_badges.append(f"📷 {len(item.images)}")
         lbl_time = ctk.CTkLabel(
-            row_top, text=f"⏱️ {time_str}", font=ctk.CTkFont(size=11), text_color="#94a3b8"
+            row_top, text="  •  ".join(left_badges), font=ctk.CTkFont(size=11), text_color="#94a3b8"
         )
         lbl_time.pack(side="left")
 
@@ -961,23 +1175,29 @@ class AvitoGUIApp:
         )
         lbl_price.pack(side="right")
 
-        # Title & location
+        # Title
         lbl_title = ctk.CTkLabel(
             card,
             text=item.title,
             font=ctk.CTkFont(size=13, weight="bold"),
             text_color="#f8fafc",
             anchor="w",
-            wraplength=700,
+            justify="left",
+            wraplength=760,
         )
         lbl_title.pack(anchor="w", padx=10, pady=(2, 2))
 
         meta_parts = []
-        location_text = item.location_name or item.address
+        location_text = item.address or item.location_name
         if location_text:
             meta_parts.append(f"📍 {location_text}")
         if item.seller_name:
             meta_parts.append(f"👤 {item.seller_name}")
+        if item.total_views is not None:
+            view_lbl = f"👁 {item.total_views}"
+            if item.today_views is not None:
+                view_lbl += f" (+{item.today_views})"
+            meta_parts.append(view_lbl)
 
         if meta_parts:
             lbl_meta = ctk.CTkLabel(
@@ -987,7 +1207,35 @@ class AvitoGUIApp:
                 text_color="#94a3b8",
                 anchor="w",
             )
-            lbl_meta.pack(anchor="w", padx=10, pady=(0, 4))
+            lbl_meta.pack(anchor="w", padx=10, pady=(0, 2))
+
+        if item.params:
+            params_text = "; ".join(f"{k}: {v}" for k, v in list(item.params.items())[:5])
+            lbl_params = ctk.CTkLabel(
+                card,
+                text=f"📋 {params_text}",
+                font=ctk.CTkFont(size=11),
+                text_color="#cbd5e1",
+                anchor="w",
+                justify="left",
+                wraplength=760,
+            )
+            lbl_params.pack(anchor="w", padx=10, pady=(0, 2))
+
+        if item.description:
+            desc_clean = " ".join(str(item.description).split())
+            if len(desc_clean) > 220:
+                desc_clean = desc_clean[:217].rstrip() + "…"
+            lbl_desc = ctk.CTkLabel(
+                card,
+                text=f"📝 {desc_clean}",
+                font=ctk.CTkFont(size=11),
+                text_color="#94a3b8",
+                anchor="w",
+                justify="left",
+                wraplength=760,
+            )
+            lbl_desc.pack(anchor="w", padx=10, pady=(0, 4))
 
         # Bottom row with Open button
         row_bot = ctk.CTkFrame(card, fg_color="transparent")
@@ -1164,6 +1412,8 @@ class AvitoGUIApp:
         token = self.ent_tg_token.get().strip()
         chat_id = self.ent_tg_chat_id.get().strip()
         tg_proxy = self.ent_tg_proxy.get().strip()
+        only_text = bool(self.chk_tg_text_only.get())
+        max_photos = _tg_photo_count_from_label(self.combo_tg_photos.get())
 
         if not token or not chat_id:
             self.lbl_tg_status.configure(text="Укажите Token и Chat ID!", text_color="#ef4444")
@@ -1173,14 +1423,27 @@ class AvitoGUIApp:
 
         def _run():
             try:
-                notifier = TelegramNotifier(bot_token=token, chat_id=chat_id, proxy=tg_proxy or None)
+                notifier = TelegramNotifier(
+                    bot_token=token,
+                    chat_id=chat_id,
+                    proxy=tg_proxy or None,
+                    only_text=only_text,
+                    max_photos=max_photos,
+                )
                 test_item = Item(
                     id=999999999,
                     title="🔥 Тестовое уведомление от Avito SDK Pro",
                     price=15000,
+                    old_price=18500,
                     url="https://www.avito.ru",
-                    location="Москва",
+                    location_name="Москва",
+                    address="Москва, ЦАО, м. Тверская",
                     seller_name="Avito SDK Тест",
+                    description="Тестовая карточка для проверки информативного формата, возраста, параметров и доставки в Telegram.",
+                    params={"Состояние": "Отличное", "Модель": "Pro Test Edition"},
+                    total_views=42,
+                    today_views=7,
+                    published_at=datetime.now(timezone.utc),
                 )
                 notifier.notify(test_item)
                 self.log("Тестовое уведомление успешно доставлено в Telegram!")
@@ -1192,10 +1455,11 @@ class AvitoGUIApp:
                 )
             except Exception as e:
                 self.log(f"Ошибка отправки Telegram: {e}")
+                status_text, status_color = classify_telegram_error(e, has_tg_proxy=bool(tg_proxy))
                 self.root.after(
                     0,
-                    lambda: self.lbl_tg_status.configure(
-                        text=f"Статус: ❌ Ошибка отправки", text_color="#ef4444"
+                    lambda t=status_text, c=status_color: self.lbl_tg_status.configure(
+                        text=t, text_color=c
                     ),
                 )
 
@@ -1256,6 +1520,7 @@ class AvitoGUIApp:
         client = None
         notifier = None
         spfa_provider = None
+        tracker: Optional[PriceTracker] = None
 
         try:
             first_proxy, has_masked, effective_spfa_key = resolve_gui_proxy_context(
@@ -1269,6 +1534,29 @@ class AvitoGUIApp:
                 first_proxy,
                 effective_spfa_key,
             )
+            persist_seen = bool(getattr(self.config, "persist_seen", True))
+            if persist_seen:
+                try:
+                    db_path = _get_base_dir() / "storage" / "avito_prices.db"
+                    db_path.parent.mkdir(parents=True, exist_ok=True)
+                    tracker = PriceTracker(db_path=db_path)
+                    known_prices = tracker.get_known_prices()
+                    if known_prices:
+                        self.seen_ids.update(known_prices.keys())
+                        self.seen_prices.update(known_prices)
+                        self.log(f"💾 Загружена история просмотренных: {len(known_prices)} объявлений.")
+                except Exception as tr_err:
+                    logger.warning(f"Could not load persistent GUI PriceTracker: {tr_err}")
+
+            state_file = _get_base_dir() / "storage" / "gui_state.json"
+            seeded_urls: Set[str] = set()
+            if persist_seen and state_file.exists():
+                try:
+                    loaded_state = json.loads(state_file.read_text(encoding="utf-8"))
+                    seeded_urls = {str(u).strip() for u in (loaded_state.get("seeded_urls") or []) if str(u).strip()}
+                except Exception:
+                    seeded_urls = set()
+
             client = AvitoClient(
                 proxy=self.config.proxy_string or None,
                 proxies=self.config.proxies_text or None,
@@ -1276,6 +1564,8 @@ class AvitoGUIApp:
                 cookies=cookies or None,
                 user_agent=user_agent,
                 fingerprint=fingerprint,
+                enable_tracking=False,
+                tracker_db=None,
             )
 
             if self.config.tg_token and self.config.tg_chat_id:
@@ -1284,26 +1574,11 @@ class AvitoGUIApp:
                     chat_id=self.config.tg_chat_id,
                     proxy=self.config.tg_proxy or None,
                     only_text=self.config.tg_only_text,
+                    max_photos=int(getattr(self.config, "tg_max_photos", 1) or 1),
                 )
 
-            scrape_filters: Dict[str, Any] = {
-                "max_pages": 1,
-                "max_workers": 1,
-                "min_price": int(self.config.min_price) if self.config.min_price.isdigit() else None,
-                "max_price": int(self.config.max_price) if self.config.max_price.isdigit() else None,
-                "white_keywords": (
-                    [k.strip() for k in self.config.white_keywords.split(",") if k.strip()]
-                    if self.config.white_keywords
-                    else None
-                ),
-                "black_keywords": (
-                    [k.strip() for k in self.config.black_keywords.split(",") if k.strip()]
-                    if self.config.black_keywords
-                    else None
-                ),
-            }
-
-            is_first_pass = True
+            ads_filter = build_gui_ads_filter(self.config)
+            enrich_candidates = bool(getattr(self.config, "enrich_details", True))
             has_pool = bool(client and client.transport.has_proxy_pool)
             has_rotation = bool(client and client.transport.proxy_change_url)
 
@@ -1313,12 +1588,14 @@ class AvitoGUIApp:
                         break
 
                     had_waf_or_empty = False
-                    self.log(f"Опрос ссылки: {url[:70]}...")
+                    norm_url = url.strip()
+                    is_url_first_pass = norm_url not in seeded_urls
+                    self.log(f"Опрос ссылки: {norm_url[:70]}...")
                     try:
-                        items = client.scrape_url(url=url, **scrape_filters)
+                        raw_items = client.scrape_page_items(norm_url)
 
                         if (
-                            not items
+                            not raw_items
                             and spfa_provider is not None
                             and not spfa_provider.is_in_cooldown
                         ):
@@ -1327,52 +1604,58 @@ class AvitoGUIApp:
                                 new_cookies, _ua = spfa_provider.unblock_or_refresh()
                                 if new_cookies:
                                     spfa_provider.apply_to_transport(client.transport)
-                                    items = client.scrape_url(url=url, **scrape_filters)
+                                    raw_items = client.scrape_page_items(norm_url)
                             except Exception as spfa_err:
                                 self.log(f"Ошибка обновления cookies spfa.pro: {spfa_err}")
 
-                        if not items:
+                        if not raw_items:
                             had_waf_or_empty = True
 
                         self.stats_checks += 1
 
-                        new_count = 0
-                        for item in items:
-                            is_new_item = item.id not in self.seen_ids
-                            is_price_drop = (
-                                not is_new_item
-                                and self.config.track_price_drops
-                                and item.price is not None
-                                and item.id in self.seen_prices
-                                and item.price < self.seen_prices[item.id]
+                        if raw_items:
+                            feed_items, notify_pairs = evaluate_and_process_feed_items(
+                                raw_items,
+                                ads_filter=ads_filter,
+                                seen_ids=self.seen_ids,
+                                seen_prices=self.seen_prices,
+                                is_url_first_pass=is_url_first_pass,
+                                only_new=self.config.only_new,
+                                track_price_drops=self.config.track_price_drops,
+                                enrich_details=enrich_candidates,
+                                enrich_fn=client.enrich_item,
+                                tracker=tracker,
                             )
-                            if not is_new_item and not is_price_drop:
-                                continue
 
-                            if is_price_drop:
-                                item.old_price = self.seen_prices[item.id]
-                            self.seen_ids.add(item.id)
-                            if item.price is not None:
-                                self.seen_prices[item.id] = item.price
+                            if is_url_first_pass:
+                                seeded_urls.add(norm_url)
+                                if persist_seen:
+                                    try:
+                                        state_file.parent.mkdir(parents=True, exist_ok=True)
+                                        state_file.write_text(
+                                            json.dumps({"seeded_urls": sorted(seeded_urls)}, ensure_ascii=False, indent=2),
+                                            encoding="utf-8",
+                                        )
+                                    except Exception:
+                                        pass
 
-                            self.discovered_items.insert(0, item)
-                            self.stats_found += 1
-                            new_count += 1
+                            for item in feed_items:
+                                self.discovered_items.insert(0, item)
+                                self.stats_found += 1
+                                self.item_queue.put(item)
 
-                            self.item_queue.put(item)
+                            if notifier and self.config.tg_notify:
+                                for item, is_price_drop in notify_pairs:
+                                    try:
+                                        notifier.notify(item)
+                                        self.stats_tg_sent += 1
+                                        tag = "📉 Снижение цены" if is_price_drop else "✈️ Алерт"
+                                        self.log(f"{tag} отправлен в TG: {item.title[:45]} ({item.price} ₽)")
+                                    except Exception as e:
+                                        self.log(f"Ошибка отправки алерта: {e}")
 
-                            # Send Telegram alert
-                            if notifier and self.config.tg_notify and (not is_first_pass or not self.config.only_new or is_price_drop):
-                                try:
-                                    notifier.notify(item)
-                                    self.stats_tg_sent += 1
-                                    tag = "📉 Снижение цены" if is_price_drop else "✈️ Алерт"
-                                    self.log(f"{tag} отправлен в TG: {item.title[:45]} ({item.price} ₽)")
-                                except Exception as e:
-                                    self.log(f"Ошибка отправки алерта: {e}")
-
-                        if new_count > 0:
-                            self.log(f"Найдено новых лотов: {new_count}")
+                            if feed_items:
+                                self.log(f"Найдено новых лотов: {len(feed_items)}")
 
                     except Exception as e:
                         had_waf_or_empty = True
@@ -1393,8 +1676,6 @@ class AvitoGUIApp:
 
                 if self.stop_event.is_set():
                     break
-
-                is_first_pass = False
 
                 # Jittered sleep interval
                 jitter = random.uniform(0.9, 1.15)

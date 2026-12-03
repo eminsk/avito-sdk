@@ -1,3 +1,12 @@
+python-avito-sdk (0.4.11-1) unstable; urgency=medium
+
+  * Two-stage sniping engine (title/description split blacklists, whole_words, =exact word, seller_blacklist, max_age_minutes, sort_by="date" / s=104).
+  * Rich Telegram alert cards & media albums (sendMediaGroup up to 10 photos, UTF-16 1024-char caption guard, sanitized errors, SOCKS proxy diagnostics, pysocks).
+  * Enhanced m.avito.ru freeForm extractors (addressLabel, oldPrice, sortTimeGrid, sellerAndRatingSellerLabel, relative RU timestamps, gallery & HTML fallback).
+  * Desktop GUI upgrades and 24/7 headless Linux VPS monitor (`avito-sdk monitor`, `avito-sdk init-config`, `gui_config.json` auto-import).
+
+ -- eminsk <eminsk@users.noreply.github.com>  Thu, 03 Dec 2026 17:45:00 +0000
+
 python-avito-sdk (0.4.10-1) unstable; urgency=medium
 
   * Release v0.4.10: Prioritize stable Safari iOS 18 TLS profiles

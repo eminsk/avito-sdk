@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.4.11] - 2026-12-03
+
+### Added
+- **Two-Stage Sniping Pipeline & Split Blacklists**:
+  - Added `parse_keywords()` with `whole_words` mode and exact-word `=word` operator.
+  - Split `title_black_keywords` and `description_black_keywords`, plus `seller_blacklist` and `max_age_minutes` freshness filtering.
+  - Added `AdsFilter.matches_preliminary()` and shared `evaluate_and_process_feed_items()` so heavy detail enrichment (`enrich_details=True`) runs only on new/price-dropped candidates that survive cheap Stage-1 filters.
+- **24/7 Headless VPS Monitoring (`avito-sdk monitor`)**:
+  - Added `AvitoClient.monitor()`, CLI `avito-sdk monitor` and `avito-sdk init-config`, and extended `avito-sdk search` / MCP `avito_search` filtering options.
+  - `load_avito_config()` now supports both `.toml` configs and exported Desktop GUI `storage/gui_config.json`.
+- **Rich Telegram Cards & Photo Albums**:
+  - Upgraded `TelegramNotifier.format_item()` with price drop indicators, badges (`📌 Бронь`, `🢁`), seller name/phone, address/location, relative age via `format_published_age()`, views, parameters, description snippet, and UTF-16 `1024`-char caption safety truncation.
+  - Added `max_photos` album support (`sendMediaGroup` up to 10 photos with multipart byte upload fallbacks) and comma-separated `chat_id` routing.
+- **Mobile & HTML Extractors (`m.avito.ru` `freeForm`)**:
+  - Added `SORT_MAP["date"] = "104"`, image protocol normalization (`//` -> `https://`), `firstGalleryImage` fallback, `srcset`/HTML card gallery extraction, `_extract_freeform_fields()` (`addressLabel`, `oldPrice`, `sortTimeGrid`, `sellerAndRatingSellerLabel`), `parse_relative_ru_time()`, and enhanced `extract_items_from_soup()`.
+- **Desktop GUI (`avito-gui`)**:
+  - Added split title/description blacklists, `max_age_minutes`, `seller_blacklist`, `whole_words`, `persist_seen`, `enrich_details`, Telegram album photo limit (`combo_tg_photos`), history reset (`btn_reset_history`), and rich test preview cards.
+
+### Fixed
+- Fixed `_test_telegram` `location=` -> `location_name=` keyword argument bug in GUI.
+- Added `classify_telegram_error()` diagnostics, sanitized API error messages (never exposing `bot_token`), and declared `pysocks>=1.7.1` / `requests[socks]>=2.28.0` for SOCKS5 Telegram proxies.
+- Removed gitignored `storage/gui_config.json` from `AvitoSDK_Pro.spec` so Windows `.exe` builds remain clean and credential-free.
+
 ## [0.4.10] - 2026-11-29
 
 ### Исправлено и улучшено

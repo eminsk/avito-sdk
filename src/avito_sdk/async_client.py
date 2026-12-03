@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import AsyncGenerator, List, Optional, Union
+from typing import Any, AsyncGenerator, List, Optional, Sequence, Union
 
 from bs4 import BeautifulSoup
 
@@ -16,7 +16,10 @@ from avito_sdk.extractors import (
     extract_catalog_items,
     extract_description,
     extract_embedded_state,
+    extract_images,
+    extract_location_and_date_from_html,
     extract_params,
+    extract_params_from_html,
     extract_seller_id,
     extract_seller_name,
     extract_views,
@@ -91,17 +94,30 @@ class AsyncAvitoClient:
         sort: str = "date",
         category: Optional[str] = None,
         with_delivery: bool = False,
+        white_keywords: Optional[Union[str, Sequence[str]]] = None,
+        black_keywords: Optional[Union[str, Sequence[str]]] = None,
+        title_black_keywords: Optional[Union[str, Sequence[str]]] = None,
+        description_black_keywords: Optional[Union[str, Sequence[str]]] = None,
+        seller_blacklist: Optional[Union[str, Sequence[str]]] = None,
+        geo: Optional[str] = None,
+        max_age: Optional[int] = None,
+        ignore_reserved: bool = False,
+        ignore_promotion: bool = False,
+        only_new_or_changed: bool = False,
+        whole_words: bool = False,
         enrich_details: bool = False,
         concurrency: int = 1,
         limit: Optional[int] = None,
         max_pages: int = 5,
     ) -> AsyncGenerator[Item, None]:
         """
-        Asynchronously search Avito and stream items.
+        Asynchronously search Avito and stream items with two-stage sniping filters.
         Note: When using concurrency > 1 or enrich_details=True, a mobile proxy
         (proxy + proxy_change_url) is strongly recommended to prevent IP bans.
         """
         import asyncio
+        from avito_sdk.filters import AdsFilter
+
         if limit:
             needed_pages = max(1, (limit + 29) // 30)
             if max_pages == 5 or max_pages < needed_pages:
@@ -117,6 +133,26 @@ class AsyncAvitoClient:
             with_delivery=with_delivery,
             page=1,
         )
+        ads_filter = AdsFilter(
+            min_price=min_price,
+            max_price=max_price,
+            white_keywords=white_keywords,
+            black_keywords=black_keywords,
+            title_black_keywords=title_black_keywords,
+            description_black_keywords=description_black_keywords,
+            seller_blacklist=seller_blacklist,
+            geo=geo,
+            max_age=max_age,
+            ignore_reserved=ignore_reserved,
+            ignore_promotion=ignore_promotion,
+            only_new_or_changed=only_new_or_changed,
+            whole_words=whole_words,
+        )
+        has_filters = any((
+            min_price, max_price, white_keywords, black_keywords,
+            title_black_keywords, description_black_keywords, seller_blacklist,
+            geo, max_age, ignore_reserved, ignore_promotion, only_new_or_changed,
+        ))
 
         yielded_count = 0
         for page_num in range(1, max_pages + 1):
@@ -127,27 +163,34 @@ class AsyncAvitoClient:
             if not items:
                 break
 
-            if limit:
+            if limit and not has_filters:
                 remaining = limit - yielded_count
                 items = items[:remaining]
 
+            candidates: List[Item] = []
+            for item in items:
+                if self.tracker:
+                    self.tracker.check_and_update(item)
+                if ads_filter.matches_preliminary(item):
+                    candidates.append(item)
+
             enriched_in_parallel = False
-            if enrich_details and concurrency > 1 and len(items) > 1:
+            if enrich_details and concurrency > 1 and len(candidates) > 1:
                 sem = asyncio.Semaphore(concurrency)
 
                 async def _enrich(it: Item):
                     async with sem:
                         await self.enrich_item(it)
 
-                await asyncio.gather(*(_enrich(it) for it in items))
+                await asyncio.gather(*(_enrich(it) for it in candidates))
                 enriched_in_parallel = True
 
-            for item in items:
-                if self.tracker:
-                    self.tracker.check_and_update(item)
-
+            for item in candidates:
                 if enrich_details and not enriched_in_parallel:
                     await self.enrich_item(item)
+
+                if not ads_filter.matches(item):
+                    continue
 
                 yield item
                 yielded_count += 1
@@ -203,6 +246,9 @@ class AsyncAvitoClient:
                 if desc:
                     item.description = desc
 
+                from avito_sdk.client import AvitoClient
+                AvitoClient._merge_images(item, extract_images(payload))
+
                 total_views, today_views = extract_views(payload)
                 if total_views is not None:
                     item.total_views = total_views
@@ -243,8 +289,22 @@ class AsyncAvitoClient:
                 html_text = await self.transport.fetch_html(web_url)
                 if not item.seller_name:
                     item.seller_name = extract_seller_name({}, html_text=html_text)
+                if not item.params:
+                    html_params = extract_params_from_html(html_text)
+                    if html_params:
+                        item.params = html_params
                 if not item.description:
                     item.description = extract_description({}, html_text=html_text)
+                from avito_sdk.client import AvitoClient
+                AvitoClient._merge_images(item, extract_images({}, html_text=html_text))
+                if not item.address or not item.location_name or not item.published_at:
+                    html_loc, html_addr, html_pub = extract_location_and_date_from_html(html_text)
+                    if not item.location_name and html_loc:
+                        item.location_name = html_loc
+                    if not item.address and html_addr:
+                        item.address = html_addr
+                    if not item.published_at and html_pub:
+                        item.published_at = html_pub
                 total_views, today_views = extract_views({}, html_text=html_text)
                 if total_views is not None:
                     item.total_views = total_views

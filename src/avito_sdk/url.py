@@ -10,6 +10,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from avito_sdk.models import SearchFilter
 
 SORT_MAP = {
+    "date": "104",
     "price_asc": "1",
     "price_desc": "2",
 }

@@ -15,7 +15,8 @@ Architecture: all
 Depends: ${misc:Depends},
          ${python3:Depends},
          python3-bs4,
-         python3-requests
+         python3-requests,
+         python3-socks
 Recommends: python3-openpyxl,
             python3-httpx
 Description: Autonomous Avito scraping & data extraction SDK

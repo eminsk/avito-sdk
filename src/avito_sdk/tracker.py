@@ -10,7 +10,7 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 from threading import Lock
-from typing import List, Optional, Tuple, Union
+from typing import Dict, List, Optional, Tuple, Union
 
 from avito_sdk.models import Item, PriceRecord
 
@@ -191,3 +191,10 @@ class PriceTracker:
                 """
             )
             return [dict(row) for row in cursor.fetchall()]
+
+    def get_known_prices(self) -> Dict[int, int]:
+        """Return mapping of ``{item_id: last_price}`` for deduplication across restarts."""
+        with self._connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT item_id, price FROM current_prices")
+            return {int(row["item_id"]): int(row["price"]) for row in cursor.fetchall()}

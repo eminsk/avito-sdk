@@ -1,9 +1,9 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_all
 
-datas = [('src/avito_sdk', 'avito_sdk'), ('storage/gui_config.json', 'storage'), ('assets', 'assets')]
+datas = [('src/avito_sdk', 'avito_sdk'), ('assets', 'assets')]
 binaries = []
-hiddenimports = ['_cffi_backend']
+hiddenimports = ['_cffi_backend', 'socks', 'socksio']
 tmp_ret = collect_all('customtkinter')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('certifi')

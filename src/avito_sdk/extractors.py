@@ -8,7 +8,7 @@ from __future__ import annotations
 import html as html_lib
 import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from bs4 import BeautifulSoup
@@ -444,6 +444,46 @@ def _pick_first_text(val: Any) -> Optional[str]:
     return None
 
 
+def _normalize_image_url(url: Any) -> Optional[str]:
+    """Normalize an extracted Avito image URL to an absolute HTTPS URL."""
+    if not isinstance(url, str):
+        return None
+    cleaned = url.strip()
+    if not cleaned or cleaned.startswith("data:") or cleaned.lower().endswith(".svg"):
+        return None
+    if cleaned.startswith("//"):
+        cleaned = f"https:{cleaned}"
+    elif cleaned.startswith("http://"):
+        cleaned = "https://" + cleaned[7:]
+    if not cleaned.startswith("https://"):
+        return None
+    return cleaned
+
+
+def _pick_url_from_srcset(srcset: str) -> Optional[str]:
+    """Pick the highest-resolution image URL from an HTML srcset attribute."""
+    if not srcset:
+        return None
+    best_url = None
+    best_score = -1
+    for part in srcset.split(","):
+        tokens = part.strip().split()
+        if not tokens:
+            continue
+        cand = _normalize_image_url(tokens[0])
+        if not cand:
+            continue
+        score = 0
+        if len(tokens) > 1:
+            m = re.match(r"(\d+)", tokens[1])
+            if m:
+                score = int(m.group(1))
+        if score >= best_score:
+            best_score = score
+            best_url = cand
+    return best_url
+
+
 def _pick_best_image_url(img_map: Dict[str, Any]) -> Optional[str]:
     if not img_map:
         return None
@@ -456,7 +496,208 @@ def _pick_best_image_url(img_map: Dict[str, Any]) -> Optional[str]:
 
     best_key = max(img_map.keys(), key=_calc_dim)
     best = img_map.get(best_key)
-    return best if isinstance(best, str) else None
+    return _normalize_image_url(best)
+
+
+def _collect_images_from_obj(raw: Any) -> List[str]:
+    """Collect deduplicated HTTPS image URLs from catalog snippet or card JSON objects."""
+    if not isinstance(raw, dict):
+        return []
+    images: List[str] = []
+    seen = set()
+
+    def _add(url: Any) -> None:
+        norm = _normalize_image_url(url)
+        if norm and norm not in seen:
+            seen.add(norm)
+            images.append(norm)
+
+    gallery = raw.get("gallery")
+    if isinstance(gallery, dict):
+        for key in ("image_large_urls", "image_urls", "imageUrls", "images"):
+            vals = gallery.get(key)
+            if isinstance(vals, list):
+                for entry in vals:
+                    if isinstance(entry, dict):
+                        _add(_pick_best_image_url(entry))
+                    else:
+                        _add(entry)
+        if isinstance(gallery.get("elements"), list):
+            for el in gallery["elements"]:
+                if isinstance(el, dict) and isinstance(el.get("image"), dict):
+                    _add(_pick_best_image_url(el["image"]))
+
+    for list_key in ("galleryItems", "images", "photos", "imageUrls", "image_urls"):
+        vals = raw.get(list_key)
+        if not isinstance(vals, list):
+            continue
+        for entry in vals:
+            if isinstance(entry, str):
+                _add(entry)
+            elif isinstance(entry, dict):
+                val = entry.get("value") if isinstance(entry.get("value"), dict) else entry
+                best = (
+                    val.get("1280x960")
+                    or val.get("678x678")
+                    or val.get("640x480")
+                    or val.get("372x372")
+                    or _pick_best_image_url(val)
+                )
+                if not best:
+                    for v in val.values():
+                        if isinstance(v, str):
+                            best = v
+                            break
+                _add(best)
+
+    if not images and isinstance(raw.get("firstGalleryImage"), dict):
+        _add(_pick_best_image_url(raw["firstGalleryImage"]))
+
+    return images
+
+
+def _extract_freeform_fields(raw: Any) -> Dict[str, str]:
+    """Extract {content_id: text} pairs from m.avito.ru freeForm widget trees."""
+    if not isinstance(raw, dict):
+        return {}
+    freeform = raw.get("freeForm")
+    if not isinstance(freeform, list) or not freeform:
+        return {}
+    fields: Dict[str, str] = {}
+    stack: List[Any] = list(freeform)
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            content = cur.get("content")
+            if isinstance(content, dict):
+                cid = content.get("id")
+                txt = content.get("text")
+                if isinstance(cid, str) and cid and isinstance(txt, str) and txt.strip():
+                    fields[cid] = txt.strip()
+            for v in cur.values():
+                if isinstance(v, (dict, list)):
+                    stack.append(v)
+        elif isinstance(cur, list):
+            stack.extend(cur)
+    return fields
+
+
+def parse_relative_ru_time(text: Optional[str], now: Optional[datetime] = None) -> Optional[datetime]:
+    """Parse Avito Russian relative timestamp strings (e.g. '5 минут назад', '1 час назад', 'сегодня в 14:20')."""
+    if not text or not isinstance(text, str):
+        return None
+    low = text.strip().lower().replace("\u00a0", " ")
+    if not low:
+        return None
+    ref = now or datetime.now(timezone.utc)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=timezone.utc)
+
+    if "только что" in low or "сейчас" in low:
+        return ref
+
+    if "назад" in low:
+        num_m = re.search(r"(\d+)", low)
+        num = int(num_m.group(1)) if num_m else 1
+        if "сек" in low:
+            return ref - timedelta(seconds=num)
+        if "мин" in low:
+            return ref - timedelta(minutes=num)
+        if "час" in low:
+            return ref - timedelta(hours=num)
+        if "дн" in low or "ден" in low:
+            return ref - timedelta(days=num)
+        if "нед" in low:
+            return ref - timedelta(weeks=num)
+
+    time_m = re.search(r"(\d{1,2}):(\d{2})", low)
+    if time_m:
+        hh, mm = int(time_m.group(1)), int(time_m.group(2))
+        if 0 <= hh <= 23 and 0 <= mm <= 59:
+            local_ref = ref.astimezone()
+            if "вчера" in low:
+                target_date = (local_ref - timedelta(days=1)).date()
+            elif "сегодня" in low:
+                target_date = local_ref.date()
+            else:
+                target_date = None
+            if target_date is not None:
+                dt_local = datetime(
+                    target_date.year, target_date.month, target_date.day, hh, mm, tzinfo=local_ref.tzinfo
+                )
+                return dt_local.astimezone(timezone.utc)
+    return None
+
+
+def extract_location_and_date_from_html(
+    html_text: Optional[str],
+) -> Tuple[Optional[str], Optional[str], Optional[datetime]]:
+    """Extract (location_name, address, published_at) from rendered item HTML fallback."""
+    if not html_text:
+        return None, None, None
+    soup = BeautifulSoup(html_text, "html.parser")
+
+    addr_el = (
+        soup.select_one('[data-marker="item-view/item-address"]')
+        or soup.select_one('[itemprop="address"]')
+        or soup.select_one('[class*="style-item-address"]')
+    )
+    address = addr_el.get_text(" ", strip=True) if addr_el else None
+    loc_name = address.split(",")[0].strip() if address else None
+
+    date_el = soup.select_one('[data-marker="item-view/item-date"]')
+    pub_dt = parse_relative_ru_time(date_el.get_text(" ", strip=True)) if date_el else None
+    return loc_name, address, pub_dt
+
+
+def extract_images(payload: Any, html_text: Optional[str] = None) -> List[str]:
+    """Extract deduplicated listing photos from mobile/card JSON payload or HTML DOM."""
+    images: List[str] = []
+    seen = set()
+
+    def _add_all(urls: List[str]) -> None:
+        for u in urls:
+            if u not in seen:
+                seen.add(u)
+                images.append(u)
+
+    if isinstance(payload, dict):
+        mobile = nested_get(payload, "success", "mobile")
+        if isinstance(mobile, dict):
+            _add_all(_collect_images_from_obj(mobile))
+        _add_all(_collect_images_from_obj(payload))
+
+    if html_text and not images:
+        soup = BeautifulSoup(html_text, "html.parser")
+        for img in soup.select(
+            '[data-marker="item-view/gallery"] img, '
+            '[data-marker="gallery-img-frame"] img, '
+            '[data-marker="item-photo"] img, '
+            '[data-marker*="slider"] img'
+        ):
+            src = (
+                _pick_url_from_srcset(img.get("srcset") or img.get("data-srcset") or "")
+                or img.get("data-src")
+                or img.get("src")
+            )
+            norm = _normalize_image_url(src)
+            if norm and "avatar" not in norm.lower() and norm not in seen:
+                seen.add(norm)
+                images.append(norm)
+        if not images:
+            og = soup.select_one('meta[property="og:image"]')
+            if og and og.get("content"):
+                norm = _normalize_image_url(og.get("content"))
+                if norm:
+                    images.append(norm)
+        if not images:
+            embedded = extract_embedded_state(soup)
+            if embedded:
+                item_data = nested_get(embedded, "loaderData", "data", "item")
+                if isinstance(item_data, dict):
+                    _add_all(_collect_images_from_obj(item_data))
+
+    return images
 
 
 def _extract_nested_uri(obj: Any) -> Optional[str]:
@@ -516,10 +757,15 @@ def parse_raw_item(raw: Dict[str, Any]) -> Optional[Item]:
     if not item_id:
         return None
 
+    freeform = _extract_freeform_fields(raw)
+    if inner_item and not freeform:
+        freeform = _extract_freeform_fields(inner_item)
+
     # Title & Price
     title = (
         _pick_first_text(raw.get("title"))
         or _pick_first_text(inner_item.get("title"))
+        or freeform.get("titleLabelGrid")
         or _pick_first_text(raw.get("name"))
         or ""
     )
@@ -531,9 +777,14 @@ def parse_raw_item(raw: Dict[str, Any]) -> Optional[Item]:
     )
     price = 0
     price_str: Optional[str] = None
+    old_price: Optional[int] = None
     if isinstance(price_detailed, dict) and price_detailed.get("value") is not None:
         price = safe_int(price_detailed.get("value"), default=0)
         price_str = _pick_first_text(price_detailed.get("string"))
+        if price_detailed.get("previous") is not None:
+            cand_old = safe_int(price_detailed.get("previous"), default=0)
+            if cand_old > price > 0:
+                old_price = cand_old
     elif isinstance(raw_price, (int, float, str)):
         price = safe_int(raw_price, default=0)
         if isinstance(raw_price, str) and raw_price.strip():
@@ -549,6 +800,18 @@ def parse_raw_item(raw: Dict[str, Any]) -> Optional[Item]:
         )
         price = safe_int(cur, default=0)
         price_str = _pick_first_text(raw_price)
+        prev = raw_price.get("previous") or raw_price.get("old") or raw_price.get("oldPrice")
+        if prev is not None:
+            cand_old = safe_int(prev, default=0)
+            if cand_old > price > 0:
+                old_price = cand_old
+
+    if old_price is None:
+        raw_old = raw.get("oldPrice") or freeform.get("oldPrice")
+        if raw_old is not None:
+            cand_old = safe_int(raw_old, default=0)
+            if cand_old > price > 0:
+                old_price = cand_old
 
     # URL path (desktop urlPath or mobile uri) exactly as in parser_avito
     url_path_clean = url_path.split("?")[0].strip() if isinstance(url_path, str) else ""
@@ -559,6 +822,9 @@ def parse_raw_item(raw: Dict[str, Any]) -> Optional[Item]:
         full_url = f"https://www.avito.ru/{clean}"
     else:
         full_url = f"https://www.avito.ru/{item_id}"
+
+    # Seller info early reference (also carries logoImageAlt address on m.avito.ru)
+    seller_info = raw.get("sellerInfo") or raw.get("seller") or {}
 
     # Category & Location
     cat = raw.get("category") or {}
@@ -580,35 +846,23 @@ def parse_raw_item(raw: Dict[str, Any]) -> Optional[Item]:
         if isinstance(addr, dict)
         else (str(addr).strip() if isinstance(addr, str) and addr.strip() else None)
     )
-    if not loc_name and formatted_addr:
-        loc_name = str(formatted_addr).split(",")[0].strip()
+    if not formatted_addr and isinstance(seller_info, dict):
+        logo_alt = seller_info.get("logoImageAlt")
+        if isinstance(logo_alt, str) and logo_alt.strip():
+            formatted_addr = logo_alt.strip()
+    if not formatted_addr and freeform.get("addressLabel"):
+        formatted_addr = freeform["addressLabel"]
+    if not loc_name:
+        if freeform.get("addressLabel"):
+            loc_name = freeform["addressLabel"].split(",")[0].strip()
+        elif formatted_addr:
+            loc_name = str(formatted_addr).split(",")[0].strip()
 
     # Images (desktop gallery/images, mobile galleryItems, or Beduin gallery.elements)
-    images: List[str] = []
+    images: List[str] = _collect_images_from_obj(raw)
+    if not images and inner_item:
+        images = _collect_images_from_obj(inner_item)
     gallery = raw.get("gallery") or {}
-    if isinstance(gallery, dict):
-        for img_url in (gallery.get("image_urls") or gallery.get("image_large_urls") or []):
-            if isinstance(img_url, str):
-                images.append(img_url)
-        if not images and isinstance(gallery.get("elements"), list):
-            for el in gallery["elements"]:
-                if isinstance(el, dict) and isinstance(el.get("image"), dict):
-                    best = _pick_best_image_url(el["image"])
-                    if best:
-                        images.append(best)
-    if not images and isinstance(raw.get("galleryItems"), list):
-        for g in raw["galleryItems"]:
-            val = g.get("value", {}) if isinstance(g, dict) else {}
-            if isinstance(val, dict):
-                best = val.get("678x678") or val.get("372x372") or next(iter(val.values()), None)
-                if isinstance(best, str):
-                    images.append(best)
-    if not images and isinstance(raw.get("images"), list):
-        for img in raw["images"]:
-            if isinstance(img, dict) and img:
-                best = _pick_best_image_url(img)
-                if best:
-                    images.append(best)
 
     # Fallback title to description if title wasn't populated separately in screenFeed
     description = raw.get("description") or inner_item.get("description")
@@ -632,26 +886,38 @@ def parse_raw_item(raw: Dict[str, Any]) -> Optional[Item]:
     contacts = raw.get("contacts")
     has_phone = bool(contacts.get("phone")) if isinstance(contacts, dict) else False
 
-    # Seller ID & Name (desktop or mobile sellerInfo)
-    seller_info = raw.get("sellerInfo") or raw.get("seller") or {}
-    seller_name = raw.get("sellerName") or (seller_info.get("name") if isinstance(seller_info, dict) else None)
+    # Seller ID & Name (desktop or mobile sellerInfo / freeForm)
+    seller_name = (
+        raw.get("sellerName")
+        or (seller_info.get("name") or seller_info.get("displayName") if isinstance(seller_info, dict) else None)
+        or freeform.get("sellerAndRatingSellerLabel")
+        or freeform.get("sellerName")
+    )
     seller_id = extract_seller_id(raw) or (
         str(seller_info.get("userKey")) if isinstance(seller_info, dict) and seller_info.get("userKey") else None
     )
 
-    # Timestamp
-    sort_ts = raw.get("sortTimeStamp")
+    # Timestamp (supports sortTimeStamp ms/sec or relative Russian sortTimeGrid)
+    sort_ts = raw.get("sortTimeStamp") or inner_item.get("sortTimeStamp") or raw.get("time")
     pub_dt = None
+    if isinstance(sort_ts, str) and sort_ts.strip().isdigit():
+        sort_ts = int(sort_ts.strip())
     if isinstance(sort_ts, (int, float)) and sort_ts > 0:
         try:
-            pub_dt = datetime.fromtimestamp(sort_ts / 1000, tz=timezone.utc)
+            sec_ts = sort_ts / 1000.0 if sort_ts > 10_000_000_000 else float(sort_ts)
+            pub_dt = datetime.fromtimestamp(sec_ts, tz=timezone.utc)
         except Exception:
             pass
+    if pub_dt is None:
+        pub_dt = parse_relative_ru_time(
+            freeform.get("sortTimeGrid") or raw.get("timeLabel") or raw.get("date")
+        )
 
     return Item(
         id=item_id,
         title=title,
         price=price,
+        old_price=old_price,
         price_string=price_str,
         seller_id=seller_id,
         seller_name=seller_name,
@@ -779,6 +1045,27 @@ def extract_items_from_soup(soup: BeautifulSoup) -> List[Item]:
             link = f"https://www.avito.ru/item_{item_id}"
 
         seller_name = extract_seller_name({}, html_text=str(el))
+        card_images: List[str] = []
+        seen_card_imgs = set()
+        for img in el.select('[data-marker*="slider"] img, [data-marker*="photo"] img, img'):
+            src = (
+                _pick_url_from_srcset(img.get("srcset") or img.get("data-srcset") or "")
+                or img.get("data-src")
+                or img.get("src")
+            )
+            norm = _normalize_image_url(src)
+            if norm and "avatar" not in norm.lower() and norm not in seen_card_imgs:
+                seen_card_imgs.add(norm)
+                card_images.append(norm)
+
+        desc_el = el.select_one('[data-marker="item-description"], meta[itemprop="description"]')
+        card_desc = None
+        if desc_el:
+            card_desc = (desc_el.get("content") if desc_el.name == "meta" else desc_el.get_text(" ", strip=True)) or None
+
+        loc_el = el.select_one('[data-marker="item-location"], [data-marker="snippetLocation"], [data-marker="item-address"]')
+        card_loc = loc_el.get_text(" ", strip=True) if loc_el else None
+
         items.append(
             Item(
                 id=item_id,
@@ -786,6 +1073,11 @@ def extract_items_from_soup(soup: BeautifulSoup) -> List[Item]:
                 price=price,
                 url=link,
                 seller_name=seller_name,
+                description=card_desc,
+                location_name=card_loc.split(",")[0].strip() if card_loc else None,
+                address=card_loc,
+                images=card_images,
+                images_count=len(card_images),
             )
         )
 

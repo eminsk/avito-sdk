@@ -9,9 +9,12 @@ interactive Telegram Bot Controller (AvitoTelegramBot) with:
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -57,10 +60,33 @@ def render_telegram_progress_bar(current: int, total: int, width: int = 10) -> s
     return f"{bar} {pct}% ({current}/{total})"
 
 
+def format_published_age(published_at: Optional[datetime]) -> Optional[str]:
+    """Format listing publication timestamp into a concise Russian freshness label."""
+    if published_at is None:
+        return None
+    pub = published_at
+    if pub.tzinfo is None:
+        pub = pub.replace(tzinfo=timezone.utc)
+    now = datetime.now(timezone.utc)
+    delta_sec = max(0, int((now - pub).total_seconds()))
+    if delta_sec < 60:
+        age = "только что"
+    elif delta_sec < 3600:
+        age = f"{delta_sec // 60} мин назад"
+    elif delta_sec < 86400:
+        hours = delta_sec // 3600
+        mins = (delta_sec % 3600) // 60
+        age = f"{hours} ч {mins} мин назад" if mins else f"{hours} ч назад"
+    else:
+        age = f"{delta_sec // 86400} дн назад"
+    local_str = pub.astimezone().strftime("%d.%m %H:%M")
+    return f"{age} ({local_str})"
+
+
 class TelegramNotifier:
     """
-    Sends formatted Avito listing notifications, live progress bars,
-    and Excel (.xlsx) files to a Telegram channel or chat.
+    Sends formatted Avito listing notifications (single photo or media album),
+    live progress bars, and Excel (.xlsx) files to a Telegram channel or chat.
     """
 
     def __init__(
@@ -70,56 +96,154 @@ class TelegramNotifier:
         proxy: Optional[str] = None,
         only_text: bool = False,
         include_params: bool = True,
+        include_description: bool = True,
+        description_limit: int = 380,
+        max_photos: int = 1,
         max_retries: int = 3,
     ):
         self.bot_token = bot_token
-        if isinstance(chat_id, (str, int)):
+        if isinstance(chat_id, int):
             self.chat_ids: List[str] = [str(chat_id)]
+        elif isinstance(chat_id, str):
+            self.chat_ids = [c.strip() for c in re.split(r"[,;\s]+", chat_id) if c.strip()]
         else:
-            self.chat_ids = [str(cid) for cid in chat_id]
+            self.chat_ids = [str(cid).strip() for cid in chat_id if str(cid).strip()]
         norm_proxy = normalize_proxy(proxy)
         self.proxies = {"http": norm_proxy, "https": norm_proxy} if norm_proxy else None
         self.only_text = only_text
         self.include_params = include_params
+        self.include_description = include_description
+        self.description_limit = max(0, int(description_limit))
+        self.max_photos = max(1, min(10, int(max_photos)))
         self.max_retries = max_retries
 
-    def format_item(self, item: Item) -> str:
-        """Format an Item into a Telegram MarkdownV2 message (parser_avito style)."""
+    @staticmethod
+    def _clean_description(raw_desc: Optional[str]) -> str:
+        if not raw_desc:
+            return ""
+        lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in str(raw_desc).splitlines()]
+        compact = "\n".join(ln for ln in lines if ln)
+        return compact.strip()
+
+    @staticmethod
+    def _truncate_text(text: str, limit: int) -> str:
+        if limit <= 0 or len(text) <= limit:
+            return text
+        if limit <= 3:
+            return text[:limit]
+        cut = text[: limit - 1].rstrip()
+        if " " in cut and len(cut) > limit // 2:
+            cut = cut.rsplit(" ", 1)[0].rstrip()
+        return cut + "…"
+
+    @staticmethod
+    def _visible_mdv2_length(mdv2_text: str) -> int:
+        """Rendered UTF-16 code-unit length checked by Telegram Bot API (1024 / 4096 limits)."""
+        plain = re.sub(r"\[([^\]]+)\]\((?:\\.|[^)])+\)", r"\1", mdv2_text)
+        plain = re.sub(r"\\([\\_*[\]()~`>#+\-=|{}.!])", r"\1", plain)
+        plain = plain.replace("*", "")
+        return len(plain.encode("utf-16-le")) // 2
+
+    def format_item(self, item: Item, max_caption_len: Optional[int] = None) -> str:
+        """
+        Format an Item into an informative Telegram MarkdownV2 notification.
+        Respects ``max_caption_len`` (e.g. 1024 for sendPhoto/sendMediaGroup) without
+        breaking MarkdownV2 entities or escape sequences.
+        """
         price_val = item.price or 0
-        price_str = f"{price_val:,}".replace(",", " ") + " ₽"
+        price_str = f"{price_val:,}".replace(",", " ") + " ₽" if price_val else "Цена не указана"
         title = escape_markdown_v2(item.title or f"Объявление #{item.id}")
         seller_display = item.seller_name or item.seller_id or ""
         seller = escape_markdown_v2(str(seller_display)) if seller_display else ""
-        short_url = item.url or f"https://avito.ru/{item.id}"
+        short_url = item.url or f"https://www.avito.ru/{item.id}"
 
-        parts: List[str] = []
+        head_parts: List[str] = []
 
         if item.old_price is not None and item.old_price != price_val:
             old_formatted = f"{item.old_price:,}".replace(",", " ") + " ₽"
             arrow = "📉" if price_val < item.old_price else "📈"
             price_change_text = escape_markdown_v2(f"{arrow} {old_formatted} ➔ {price_str}")
             part = f"*{price_change_text}*"
-            if getattr(item, "is_promotion", False):
-                part += " 🢁"
-            parts.append(part)
         else:
             part = f"*{escape_markdown_v2(price_str)}*"
-            if getattr(item, "is_promotion", False):
-                part += " 🢁"
-            parts.append(part)
 
-        parts.append(f"[{title}]({short_url})")
+        badges: List[str] = []
+        if getattr(item, "is_promotion", False):
+            badges.append("🢁")
+        if getattr(item, "is_reserved", False):
+            badges.append("📌 Бронь")
+        if badges:
+            part += " " + escape_markdown_v2(" · ".join(badges))
+        head_parts.append(part)
 
+        safe_link_url = short_url.replace("\\", "\\\\").replace(")", "\\)")
+        head_parts.append(f"[{title}]({safe_link_url})")
+
+        meta_lines: List[str] = []
+        loc_display = item.address or item.location_name
+        if loc_display:
+            meta_lines.append(f"📍 {escape_markdown_v2(str(loc_display))}")
+
+        age_str = format_published_age(getattr(item, "published_at", None))
+        time_views_parts: List[str] = []
+        if age_str:
+            time_views_parts.append(f"🕒 {age_str}")
+        if item.total_views is not None:
+            view_str = f"👁 {item.total_views}"
+            if item.today_views is not None:
+                view_str += f" (сегодня: {item.today_views})"
+            time_views_parts.append(view_str)
+        if time_views_parts:
+            meta_lines.append(escape_markdown_v2("  •  ".join(time_views_parts)))
+
+        seller_parts: List[str] = []
         if seller:
-            parts.append(f"Продавец: {seller}")
+            seller_parts.append(f"Продавец: {seller}")
+        if getattr(item, "phone", None):
+            seller_parts.append(f"📞 {escape_markdown_v2(str(item.phone))}")
+        if seller_parts:
+            meta_lines.append("  •  ".join(seller_parts))
 
+        params_line = ""
         if self.include_params and item.params:
-            params_preview = "; ".join(f"{k}: {v}" for k, v in list(item.params.items())[:6])
-            parts.append(f"📋 {escape_markdown_v2(params_preview)}")
+            params_preview = "; ".join(f"{k}: {v}" for k, v in list(item.params.items())[:8])
+            params_line = f"📋 {escape_markdown_v2(params_preview)}"
 
-        parts.append(f"🔗 {escape_markdown_v2(short_url)}")
+        link_line = f"🔗 {escape_markdown_v2(short_url)}"
+        clean_desc = self._clean_description(item.description) if self.include_description else ""
 
-        return "\n".join(parts)
+        def _assemble(desc_text: str, include_params_flag: bool = True) -> str:
+            lines = list(head_parts) + list(meta_lines)
+            if include_params_flag and params_line:
+                lines.append(params_line)
+            if desc_text:
+                lines.append(f"📝 {escape_markdown_v2(desc_text)}")
+            lines.append(link_line)
+            return "\n".join(lines)
+
+        initial_desc = self._truncate_text(clean_desc, self.description_limit) if clean_desc else ""
+        rendered = _assemble(initial_desc, include_params_flag=True)
+        if max_caption_len is None or self._visible_mdv2_length(rendered) <= max_caption_len:
+            return rendered
+
+        # Step back description budget cleanly while keeping title, metadata, params, and URL intact.
+        base_without_desc = _assemble("", include_params_flag=True)
+        overhead = self._visible_mdv2_length(base_without_desc) + 4  # "\n📝 "
+        remaining = max_caption_len - overhead
+        if clean_desc and remaining >= 30:
+            candidate = _assemble(self._truncate_text(clean_desc, remaining), include_params_flag=True)
+            if self._visible_mdv2_length(candidate) <= max_caption_len:
+                return candidate
+
+        if self._visible_mdv2_length(base_without_desc) <= max_caption_len:
+            return base_without_desc
+
+        # Even metadata + params exceeded limit: drop params preview or narrow description.
+        compact_no_params = _assemble("", include_params_flag=False)
+        if self._visible_mdv2_length(compact_no_params) <= max_caption_len:
+            return compact_no_params
+
+        return "\n".join(head_parts + [link_line])
 
     def _request_with_retries(self, fn):
         last_err = None
@@ -134,14 +258,32 @@ class TelegramNotifier:
                         pass
                     time.sleep(retry_after)
                     continue
-                resp.raise_for_status()
+                if resp.status_code >= 400:
+                    tg_desc = ""
+                    try:
+                        body = resp.json()
+                        if isinstance(body, dict):
+                            tg_desc = str(body.get("description") or "").strip()
+                    except Exception:
+                        pass
+                    msg = (
+                        f"Telegram API {resp.status_code}: {tg_desc}"
+                        if tg_desc
+                        else f"Telegram API HTTP {resp.status_code}"
+                    )
+                    raise requests.HTTPError(msg, response=resp)
                 return resp
             except requests.HTTPError as e:
-                if e.response is not None and e.response.status_code == 400:
+                if e.response is not None and e.response.status_code in (400, 401, 403, 404):
                     raise
                 last_err = e
                 time.sleep(1.0 * attempt)
             except Exception as e:
+                err_msg = str(e).lower()
+                if "missing dependencies for socks" in err_msg:
+                    raise RuntimeError(
+                        "SOCKS proxy requires 'pysocks'. Install pysocks or use an http:// proxy URL."
+                    ) from e
                 last_err = e
                 time.sleep(1.0 * attempt)
         if last_err:
@@ -443,13 +585,29 @@ class TelegramNotifier:
             caption = f"📊 Отчёт {ext_label}: {query} ({total_found} объявлений)"
             self.send_excel(resolved_file, caption=caption, target_chat_ids=list(progress_ids.keys()))
 
+    def _download_image_bytes(self, image_url: str) -> Optional[bytes]:
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Referer": "https://www.avito.ru/",
+        }
+        attempts = [self.proxies] if self.proxies else [None]
+        if self.proxies is not None:
+            attempts.append(None)
+
+        for prx in attempts:
+            try:
+                img_resp = requests.get(image_url, headers=headers, proxies=prx, timeout=15)
+                img_resp.raise_for_status()
+                if img_resp.content:
+                    return img_resp.content
+            except Exception as e:
+                logger.debug(f"Could not download image ({'proxy' if prx else 'direct'}): {e}")
+        return None
+
     def _send_photo_bytes(self, chat_id: str, image_url: str, caption: str) -> bool:
-        try:
-            img_resp = requests.get(image_url, proxies=self.proxies, timeout=15)
-            img_resp.raise_for_status()
-            image_bytes = img_resp.content
-        except Exception as e:
-            logger.warning(f"Could not download image for Telegram multipart upload: {e}")
+        image_bytes = self._download_image_bytes(image_url)
+        if not image_bytes:
+            logger.warning("Could not download image for Telegram multipart upload")
             return False
 
         def _send():
@@ -472,27 +630,122 @@ class TelegramNotifier:
             logger.warning(f"Telegram multipart photo upload failed: {e}")
             return False
 
+    def _send_media_group_bytes(self, chat_id: str, image_urls: Sequence[str], caption: str) -> bool:
+        files: Dict[str, Tuple[str, bytes, str]] = {}
+        media_items: List[Dict[str, Any]] = []
+        for idx, img_url in enumerate(image_urls):
+            raw_bytes = self._download_image_bytes(img_url)
+            if not raw_bytes:
+                continue
+            field_name = f"photo{idx}"
+            files[field_name] = (f"{field_name}.jpg", raw_bytes, "image/jpeg")
+            entry: Dict[str, Any] = {"type": "photo", "media": f"attach://{field_name}"}
+            if not media_items:
+                entry["caption"] = caption
+                entry["parse_mode"] = "MarkdownV2"
+            media_items.append(entry)
+
+        if len(media_items) < 2:
+            if media_items:
+                first_url = image_urls[0]
+                return self._send_photo_bytes(chat_id, first_url, caption)
+            return False
+
+        def _send():
+            return requests.post(
+                f"https://api.telegram.org/bot{self.bot_token}/sendMediaGroup",
+                data={
+                    "chat_id": chat_id,
+                    "media": json.dumps(media_items, ensure_ascii=False),
+                },
+                files=files,
+                proxies=self.proxies,
+                timeout=45,
+            )
+
+        try:
+            self._request_with_retries(_send)
+            return True
+        except Exception as e:
+            logger.warning(f"Telegram multipart media group upload failed: {e}")
+            return False
+
+    @staticmethod
+    def _prepare_photo_urls(images: Sequence[str], limit: int) -> List[str]:
+        urls: List[str] = []
+        seen = set()
+        for raw_u in images:
+            if not isinstance(raw_u, str):
+                continue
+            u = raw_u.strip()
+            if u.startswith("//"):
+                u = f"https:{u}"
+            if u.startswith(("https://", "http://")) and u not in seen:
+                seen.add(u)
+                urls.append(u)
+                if len(urls) >= limit:
+                    break
+        return urls
+
     def notify(self, item: Optional[Item] = None, message: Optional[str] = None) -> None:
-        """Send an Item notification (or custom text message) to all configured Telegram channels/chats."""
+        """Send an Item notification (photo/album or text) to all configured Telegram channels/chats."""
         if item is None:
             if message:
                 self.send_message(escape_markdown_v2(message))
             return
 
-        formatted = self.format_item(item)
-        first_image = item.images[0] if item.images else None
+        full_text = self.format_item(item, max_caption_len=3900)
+        caption_text = self.format_item(item, max_caption_len=980)
+        photo_urls = self._prepare_photo_urls(item.images or [], self.max_photos)
 
         for cid in self.chat_ids:
-            if self.only_text or not first_image:
-                self._send_text_to_chat(cid, formatted)
+            if self.only_text or not photo_urls:
+                self._send_text_to_chat(cid, full_text)
                 continue
+
+            if len(photo_urls) >= 2 and self.max_photos > 1:
+                media_payload = [
+                    {
+                        "type": "photo",
+                        "media": url,
+                        **(
+                            {"caption": caption_text, "parse_mode": "MarkdownV2"}
+                            if idx == 0
+                            else {}
+                        ),
+                    }
+                    for idx, url in enumerate(photo_urls)
+                ]
+
+                def _send_group():
+                    return requests.post(
+                        f"https://api.telegram.org/bot{self.bot_token}/sendMediaGroup",
+                        json={"chat_id": cid, "media": media_payload},
+                        proxies=self.proxies,
+                        timeout=20,
+                    )
+
+                try:
+                    self._request_with_retries(_send_group)
+                    continue
+                except requests.HTTPError as e:
+                    if e.response is not None and e.response.status_code == 400:
+                        if self._send_media_group_bytes(cid, photo_urls, caption_text):
+                            continue
+                        if self._send_photo_bytes(cid, photo_urls[0], caption_text):
+                            continue
+                        self._send_text_to_chat(cid, full_text)
+                        continue
+                    raise
+
+            first_image = photo_urls[0]
 
             def _send_photo():
                 return requests.post(
                     f"https://api.telegram.org/bot{self.bot_token}/sendPhoto",
                     json={
                         "chat_id": cid,
-                        "caption": formatted,
+                        "caption": caption_text,
                         "photo": first_image,
                         "parse_mode": "MarkdownV2",
                     },
@@ -504,9 +757,9 @@ class TelegramNotifier:
                 self._request_with_retries(_send_photo)
             except requests.HTTPError as e:
                 if e.response is not None and e.response.status_code == 400:
-                    uploaded = self._send_photo_bytes(cid, first_image, formatted)
+                    uploaded = self._send_photo_bytes(cid, first_image, caption_text)
                     if not uploaded:
-                        self._send_text_to_chat(cid, formatted)
+                        self._send_text_to_chat(cid, full_text)
                 else:
                     raise
 
@@ -793,9 +1046,9 @@ class AvitoTelegramBot:
 
     def _code_text(self) -> str:
         return (
-            "💻 <b>Минимальный код для запуска (v0.4.10, без лишнего boilerplate):</b>\n\n"
+            "💻 <b>Минимальный код для запуска (v0.4.11, без лишнего boilerplate):</b>\n\n"
             "📦 <b>1. Установка библиотеки:</b>\n"
-            "<code>uv add \"avito-sdk[all]>=0.4.10\"</code>\n"
+            "<code>uv add \"avito-sdk[all]>=0.4.11\"</code>\n"
             "<i>или:</i> <code>pip install -U \"avito-sdk[all]\"</code>\n\n"
             "🚀 <b>2. Вариант с мобильным прокси или пулом прокси:</b>\n\n"
             "<pre><code class=\"language-python\">from avito_sdk import AvitoClient\n\n"
@@ -819,7 +1072,7 @@ class AvitoTelegramBot:
 
     def _help_text(self) -> str:
         return (
-            "📖 <b>Инструкция по использованию Avito SDK Bot (v0.4.10)</b>\n\n"
+            "📖 <b>Инструкция по использованию Avito SDK Bot (v0.4.11)</b>\n\n"
             "1️⃣ <b>Быстрый поиск и пакетный сбор:</b>\n"
             "Отправьте запрос (<code>RTX 4090</code>) или несколько ссылок с новой строки — "
             "бот соберёт все страницы и пришлёт готовые <code>.xlsx</code>.\n\n"

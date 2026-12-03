@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from avito_sdk.async_client import AsyncAvitoClient
 from avito_sdk.client import AvitoClient
-from avito_sdk.config import AvitoConfig, load_avito_config
+from avito_sdk.config import AvitoConfig, load_avito_config, render_example_config_toml
 from avito_sdk.cookies import (
     AvitoUrlConverter,
     ExternalApiCookiesProvider,
@@ -36,13 +36,14 @@ from avito_sdk.extractors import (
     extract_catalog_items,
     extract_description,
     extract_embedded_state,
+    extract_images,
     extract_params,
     extract_seller_id,
     extract_seller_name,
     extract_views,
     parse_raw_item,
 )
-from avito_sdk.filters import AdsFilter
+from avito_sdk.filters import AdsFilter, evaluate_and_process_feed_items, parse_keywords
 from avito_sdk.models import (
     Item,
     PriceRecord,
@@ -77,7 +78,7 @@ from avito_sdk.process_guard import (
     single_instance,
 )
 
-__version__ = "0.4.10"
+__version__ = "0.4.11"
 __author__ = "eminsk"
 
 __all__ = [
@@ -91,6 +92,7 @@ __all__ = [
     "is_pid_alive",
     "AvitoConfig",
     "load_avito_config",
+    "render_example_config_toml",
     "MobileProxySpace",
     "ProxyPool",
     "ProxySlot",
@@ -99,6 +101,8 @@ __all__ = [
     "setup_logging",
     "PrivacyFilter",
     "AdsFilter",
+    "evaluate_and_process_feed_items",
+    "parse_keywords",
     "AvitoMCPServer",
     "TelegramNotifier",
     "VKNotifier",
@@ -118,6 +122,7 @@ __all__ = [
     "extract_seller_name",
     "extract_seller_id",
     "extract_description",
+    "extract_images",
     "extract_views",
     "parse_raw_item",
     "extract_catalog_items",

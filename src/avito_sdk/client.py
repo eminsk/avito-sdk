@@ -21,7 +21,10 @@ from avito_sdk.extractors import (
     extract_catalog_items,
     extract_description,
     extract_embedded_state,
+    extract_images,
+    extract_location_and_date_from_html,
     extract_params,
+    extract_params_from_html,
     extract_seller_id,
     extract_seller_name,
     extract_views,
@@ -96,7 +99,15 @@ class AvitoClient:
         if telegram_notifier is not None:
             self.notifier: Optional[TelegramNotifier] = telegram_notifier
         elif tg_token and tg_chat_id:
-            self.notifier = TelegramNotifier(bot_token=tg_token, chat_id=tg_chat_id, proxy=tg_proxy)
+            self.notifier = TelegramNotifier(
+                bot_token=tg_token,
+                chat_id=tg_chat_id,
+                proxy=tg_proxy,
+                only_text=bool(kwargs.get("tg_only_text", False)),
+                include_params=bool(kwargs.get("tg_include_params", True)),
+                include_description=bool(kwargs.get("tg_include_description", True)),
+                max_photos=int(kwargs.get("tg_max_photos", 1)),
+            )
         else:
             self.notifier = None
 
@@ -199,11 +210,56 @@ class AvitoClient:
             tg_token=cfg.tg_token,
             tg_chat_id=cfg.tg_chat_id if cfg.tg_chat_id else None,
             tg_proxy=cfg.proxy_notifier,
+            tg_only_text=cfg.tg_only_text,
+            tg_include_params=cfg.tg_include_params,
+            tg_include_description=cfg.tg_include_description,
+            tg_max_photos=cfg.tg_max_photos,
             vk_token=cfg.vk_token,
             vk_user_id=cfg.vk_user_id if cfg.vk_user_id else None,
         )
         client._avito_config = cfg
         return client
+
+    @staticmethod
+    def _merge_images(item: Item, new_images: Sequence[str]) -> None:
+        if not new_images:
+            return
+        existing = list(item.images or [])
+        seen = set(existing)
+        for img_url in new_images:
+            if img_url and img_url not in seen:
+                seen.add(img_url)
+                existing.append(img_url)
+        item.images = existing
+        item.images_count = max(item.images_count or 0, len(existing))
+
+    def _prepare_candidates(
+        self,
+        raw_items: List[Item],
+        ads_filter: Any,
+        enrich_details: bool,
+        safe_workers: int,
+        remaining: Optional[int],
+        has_filters: bool,
+    ) -> tuple[List[Item], bool]:
+        """Run Stage-1 tracker + preliminary filter before optional detail enrichment."""
+        page_items = raw_items[:remaining] if (remaining and not has_filters) else list(raw_items)
+        candidates: List[Item] = []
+        for item in page_items:
+            if self.tracker:
+                self.tracker.check_and_update(item)
+            if ads_filter.matches_preliminary(item):
+                candidates.append(item)
+
+        enriched_in_parallel = False
+        if enrich_details and safe_workers > 1 and len(candidates) > 1:
+            from concurrent.futures import ThreadPoolExecutor
+            enrich_workers = min(safe_workers, 4) if self.transport.proxy else safe_workers
+            with ThreadPoolExecutor(max_workers=enrich_workers) as pool:
+                list(pool.map(self.enrich_item, candidates))
+            enriched_in_parallel = True
+
+        return candidates, enriched_in_parallel
 
     def notify_telegram(self, item: Item) -> None:
         """Send an item notification to the configured Telegram channel/chat."""
@@ -220,14 +276,17 @@ class AvitoClient:
         sort: str = "default",
         category: Optional[str] = None,
         with_delivery: bool = False,
-        white_keywords: Optional[List[str]] = None,
-        black_keywords: Optional[List[str]] = None,
-        seller_blacklist: Optional[List[str]] = None,
+        white_keywords: Optional[Union[str, Sequence[str]]] = None,
+        black_keywords: Optional[Union[str, Sequence[str]]] = None,
+        title_black_keywords: Optional[Union[str, Sequence[str]]] = None,
+        description_black_keywords: Optional[Union[str, Sequence[str]]] = None,
+        seller_blacklist: Optional[Union[str, Sequence[str]]] = None,
         geo: Optional[str] = None,
         max_age: Optional[int] = None,
         ignore_reserved: bool = False,
         ignore_promotion: bool = False,
         only_new_or_changed: bool = False,
+        whole_words: bool = False,
         enrich_details: bool = False,
         max_workers: int = 1,
         notify_telegram: bool = False,
@@ -240,10 +299,8 @@ class AvitoClient:
         progress_callback: Optional[Any] = None,
     ) -> Generator[Item, None, None]:
         """
-        Search Avito for items matching specified criteria and all 9 AdsFilter rules.
-        Yields Item objects one by one.
-        Note: When using max_workers > 1 or enrich_details=True, a mobile proxy
-        (proxy + proxy_change_url) is strongly recommended to prevent IP bans.
+        Search Avito for items matching specified criteria and all AdsFilter rules.
+        Yields Item objects one by one using fast two-stage filtering before card enrichment.
         """
         from avito_sdk.filters import AdsFilter
         from avito_sdk.telegram import render_progress_bar
@@ -262,12 +319,15 @@ class AvitoClient:
                 max_price=max_price,
                 white_keywords=white_keywords,
                 black_keywords=black_keywords,
+                title_black_keywords=title_black_keywords,
+                description_black_keywords=description_black_keywords,
                 seller_blacklist=seller_blacklist,
                 geo=geo,
                 max_age=max_age,
                 ignore_reserved=ignore_reserved,
                 ignore_promotion=ignore_promotion,
                 only_new_or_changed=only_new_or_changed,
+                whole_words=whole_words,
                 enrich_details=enrich_details,
                 max_workers=max_workers,
                 notify_telegram=notify_telegram,
@@ -296,13 +356,21 @@ class AvitoClient:
             max_price=max_price,
             white_keywords=white_keywords,
             black_keywords=black_keywords,
+            title_black_keywords=title_black_keywords,
+            description_black_keywords=description_black_keywords,
             seller_blacklist=seller_blacklist,
             geo=geo,
             max_age=max_age,
             ignore_reserved=ignore_reserved,
             ignore_promotion=ignore_promotion,
             only_new_or_changed=only_new_or_changed,
+            whole_words=whole_words,
         )
+        has_filters = any((
+            min_price, max_price, white_keywords, black_keywords,
+            title_black_keywords, description_black_keywords, seller_blacklist,
+            geo, max_age, ignore_reserved, ignore_promotion, only_new_or_changed,
+        ))
 
         safe_workers = self.sanitize_workers(max_workers)
         collected_for_excel: List[Item] = []
@@ -359,22 +427,17 @@ class AvitoClient:
                     continue
                 consecutive_empty = 0
 
-                if limit:
-                    remaining = limit - yielded_count
-                    items = items[:remaining]
+                remaining = (limit - yielded_count) if limit else None
+                candidates, enriched_in_parallel = self._prepare_candidates(
+                    items,
+                    ads_filter=ads_filter,
+                    enrich_details=enrich_details,
+                    safe_workers=safe_workers,
+                    remaining=remaining,
+                    has_filters=has_filters,
+                )
 
-                enriched_in_parallel = False
-                if enrich_details and safe_workers > 1 and len(items) > 1:
-                    from concurrent.futures import ThreadPoolExecutor
-                    enrich_workers = min(safe_workers, 4) if self.transport.proxy else safe_workers
-                    with ThreadPoolExecutor(max_workers=enrich_workers) as pool:
-                        list(pool.map(self.enrich_item, items))
-                    enriched_in_parallel = True
-
-                for item in items:
-                    if self.tracker:
-                        self.tracker.check_and_update(item)
-
+                for item in candidates:
                     if enrich_details and not enriched_in_parallel:
                         self.enrich_item(item)
 
@@ -457,14 +520,17 @@ class AvitoClient:
         max_pages: int = 1,
         min_price: Optional[int] = None,
         max_price: Optional[int] = None,
-        white_keywords: Optional[List[str]] = None,
-        black_keywords: Optional[List[str]] = None,
-        seller_blacklist: Optional[List[str]] = None,
+        white_keywords: Optional[Union[str, Sequence[str]]] = None,
+        black_keywords: Optional[Union[str, Sequence[str]]] = None,
+        title_black_keywords: Optional[Union[str, Sequence[str]]] = None,
+        description_black_keywords: Optional[Union[str, Sequence[str]]] = None,
+        seller_blacklist: Optional[Union[str, Sequence[str]]] = None,
         geo: Optional[str] = None,
         max_age: Optional[int] = None,
         ignore_reserved: bool = False,
         ignore_promotion: bool = False,
         only_new_or_changed: bool = False,
+        whole_words: bool = False,
         enrich_details: bool = False,
         max_workers: int = 1,
         notify_telegram: bool = False,
@@ -475,7 +541,7 @@ class AvitoClient:
         limit: Optional[int] = None,
         progress_callback: Optional[Any] = None,
     ) -> List[Item]:
-        """Scrape items from an existing Avito search or catalog URL across multiple pages with full filtering."""
+        """Scrape items from an existing Avito search or catalog URL across multiple pages with two-stage filtering."""
         from avito_sdk.filters import AdsFilter
         from avito_sdk.telegram import render_progress_bar
 
@@ -484,13 +550,21 @@ class AvitoClient:
             max_price=max_price,
             white_keywords=white_keywords,
             black_keywords=black_keywords,
+            title_black_keywords=title_black_keywords,
+            description_black_keywords=description_black_keywords,
             seller_blacklist=seller_blacklist,
             geo=geo,
             max_age=max_age,
             ignore_reserved=ignore_reserved,
             ignore_promotion=ignore_promotion,
             only_new_or_changed=only_new_or_changed,
+            whole_words=whole_words,
         )
+        has_filters = any((
+            min_price, max_price, white_keywords, black_keywords,
+            title_black_keywords, description_black_keywords, seller_blacklist,
+            geo, max_age, ignore_reserved, ignore_promotion, only_new_or_changed,
+        ))
 
         safe_workers = self.sanitize_workers(max_workers)
         results: List[Item] = []
@@ -556,21 +630,17 @@ class AvitoClient:
                     continue
                 consecutive_empty = 0
 
-                if limit:
-                    remaining = limit - len(results)
-                    page_items = page_items[:remaining]
+                remaining = (limit - len(results)) if limit else None
+                candidates, enriched_in_parallel = self._prepare_candidates(
+                    page_items,
+                    ads_filter=ads_filter,
+                    enrich_details=enrich_details,
+                    safe_workers=safe_workers,
+                    remaining=remaining,
+                    has_filters=has_filters,
+                )
 
-                enriched_in_parallel = False
-                if enrich_details and safe_workers > 1 and len(page_items) > 1:
-                    from concurrent.futures import ThreadPoolExecutor
-                    enrich_workers = min(safe_workers, 4) if self.transport.proxy else safe_workers
-                    with ThreadPoolExecutor(max_workers=enrich_workers) as pool:
-                        list(pool.map(self.enrich_item, page_items))
-                    enriched_in_parallel = True
-
-                for item in page_items:
-                    if self.tracker:
-                        self.tracker.check_and_update(item)
+                for item in candidates:
                     if enrich_details and not enriched_in_parallel:
                         self.enrich_item(item)
                     if not ads_filter.matches(item):
@@ -658,7 +728,11 @@ class AvitoClient:
         from avito_sdk.process_guard import ensure_single_instance
         ensure_single_instance(name="avito_scraper", lock_name="scraper.lock", pid_name="scraper.pid")
 
-        enrich = bool(cfg.parse_views or cfg.parse_description or cfg.parse_params)
+        enrich = bool(
+            cfg.enrich_details
+            if cfg.enrich_details is not None
+            else (cfg.parse_views or cfg.parse_description or cfg.parse_params)
+        )
         all_collected: List[Item] = []
 
         while True:
@@ -676,12 +750,15 @@ class AvitoClient:
                     max_price=cfg.max_price,
                     white_keywords=cfg.keys_word_white_list,
                     black_keywords=cfg.keys_word_black_list,
+                    title_black_keywords=cfg.keys_word_title_black_list,
+                    description_black_keywords=cfg.keys_word_description_black_list,
                     seller_blacklist=cfg.seller_black_list,
                     geo=cfg.geo,
                     max_age=cfg.max_age,
                     ignore_reserved=cfg.ignore_reserv,
                     ignore_promotion=cfg.ignore_promotion,
                     only_new_or_changed=True,
+                    whole_words=cfg.whole_words,
                     enrich_details=enrich,
                     max_workers=cfg.max_workers,
                     notify_telegram=bool(self.notifier),
@@ -707,6 +784,138 @@ class AvitoClient:
             time.sleep(max(cfg.pause_general, 1))
 
         return all_collected
+
+    def monitor(
+        self,
+        urls: Sequence[str],
+        *,
+        ads_filter: Optional[Any] = None,
+        interval_sec: float = 25.0,
+        pause_between_links: float = 2.0,
+        seed_initial: bool = True,
+        persist_seen: bool = True,
+        track_price_drops: bool = True,
+        enrich_details: bool = True,
+        state_path: Union[str, Path] = "storage/monitor_state.json",
+        once: bool = False,
+        stop_event: Optional[Any] = None,
+        on_items: Optional[Any] = None,
+    ) -> List[Item]:
+        """
+        Run a headless 24/7 sniping/monitoring loop (ideal for Linux VPS / systemd / tmux).
+        Uses the same two-stage pipeline as Desktop GUI: skips seen items without wasting
+        card fetches, seeds initial snapshot silently when ``seed_initial=True``, persists seen
+        IDs/prices in SQLite, enriches surviving fresh candidates, and alerts Telegram/VK.
+        """
+        import json
+        import random
+        import threading
+        from avito_sdk.filters import AdsFilter, evaluate_and_process_feed_items
+
+        target_urls = [str(u).strip() for u in urls if str(u).strip()]
+        if not target_urls:
+            raise ValueError("No monitoring URLs configured.")
+
+        active_filter = ads_filter if ads_filter is not None else AdsFilter()
+        stop_ev = stop_event if stop_event is not None else threading.Event()
+        seen_ids = set()
+        seen_prices = {}
+        tracker = self.tracker if persist_seen else None
+        if tracker is not None:
+            try:
+                known = tracker.get_known_prices()
+                seen_ids.update(known.keys())
+                seen_prices.update(known)
+                if known:
+                    logger.info(f"[Monitor] Loaded {len(known)} previously seen items from SQLite.")
+            except Exception as err:
+                logger.warning(f"[Monitor] Could not load SQLite history: {err}")
+
+        st_file = Path(state_path)
+        seeded_urls = set()
+        if persist_seen and st_file.exists():
+            try:
+                loaded_st = json.loads(st_file.read_text(encoding="utf-8"))
+                seeded_urls = {
+                    str(u).strip() for u in (loaded_st.get("seeded_urls") or []) if str(u).strip()
+                }
+            except Exception:
+                seeded_urls = set()
+
+        all_alerted: List[Item] = []
+
+        while not stop_ev.is_set():
+            for idx, norm_url in enumerate(target_urls):
+                if stop_ev.is_set():
+                    break
+
+                is_url_first_pass = seed_initial and (norm_url not in seeded_urls)
+                try:
+                    raw_items = self.scrape_page_items(norm_url)
+                    if raw_items:
+                        feed_items, notify_pairs = evaluate_and_process_feed_items(
+                            raw_items,
+                            ads_filter=active_filter,
+                            seen_ids=seen_ids,
+                            seen_prices=seen_prices,
+                            is_url_first_pass=is_url_first_pass,
+                            only_new=seed_initial,
+                            track_price_drops=track_price_drops,
+                            enrich_details=enrich_details,
+                            enrich_fn=self.enrich_item,
+                            tracker=tracker,
+                        )
+
+                        if norm_url not in seeded_urls:
+                            seeded_urls.add(norm_url)
+                            if persist_seen:
+                                try:
+                                    st_file.parent.mkdir(parents=True, exist_ok=True)
+                                    st_file.write_text(
+                                        json.dumps({"seeded_urls": sorted(seeded_urls)}, ensure_ascii=False, indent=2),
+                                        encoding="utf-8",
+                                    )
+                                except Exception:
+                                    pass
+
+                        if on_items and feed_items:
+                            try:
+                                on_items(feed_items, notify_pairs)
+                            except Exception:
+                                pass
+
+                        for item, is_drop in notify_pairs:
+                            all_alerted.append(item)
+                            if self.notifier:
+                                try:
+                                    self.notifier.notify(item=item)
+                                except Exception as tg_err:
+                                    logger.warning(f"[Monitor] Telegram notify failed for {item.id}: {tg_err}")
+                            if self.vk_notifier:
+                                try:
+                                    self.vk_notifier.notify(item=item)
+                                except Exception as vk_err:
+                                    logger.warning(f"[Monitor] VK notify failed for {item.id}: {vk_err}")
+
+                        if is_url_first_pass:
+                            logger.info(f"[Monitor] Seeded {len(raw_items)} baseline items for {norm_url[:60]}")
+                        elif notify_pairs:
+                            logger.info(f"[Monitor] Sent {len(notify_pairs)} new alert(s) for {norm_url[:60]}")
+                except Exception as exc:
+                    logger.warning(f"[Monitor] Poll error on {norm_url[:60]}: {exc}")
+
+                if idx < len(target_urls) - 1 and pause_between_links > 0:
+                    if stop_ev.wait(timeout=pause_between_links):
+                        break
+
+            if once or stop_ev.is_set():
+                break
+
+            sleep_sec = max(5.0, float(interval_sec) * random.uniform(0.9, 1.15))
+            if stop_ev.wait(timeout=sleep_sec):
+                break
+
+        return all_alerted
 
     def scrape_page_items(self, url: str) -> List[Item]:
         """Fetch and extract items from a single page URL."""
@@ -761,10 +970,12 @@ class AvitoClient:
                 if not item.seller_id:
                     item.seller_id = extract_seller_id(payload)
 
-                # Description and views
+                # Description, images and views
                 desc = extract_description(payload)
                 if desc:
                     item.description = desc
+
+                self._merge_images(item, extract_images(payload))
 
                 total_views, today_views = extract_views(payload)
                 if total_views is not None:
@@ -806,8 +1017,21 @@ class AvitoClient:
                 html_text = self.transport.fetch_html(web_url, allow_rotation=False)
                 if not item.seller_name:
                     item.seller_name = extract_seller_name({}, html_text=html_text)
+                if not item.params:
+                    html_params = extract_params_from_html(html_text)
+                    if html_params:
+                        item.params = html_params
                 if not item.description:
                     item.description = extract_description({}, html_text=html_text)
+                self._merge_images(item, extract_images({}, html_text=html_text))
+                if not item.address or not item.location_name or not item.published_at:
+                    html_loc, html_addr, html_pub = extract_location_and_date_from_html(html_text)
+                    if not item.location_name and html_loc:
+                        item.location_name = html_loc
+                    if not item.address and html_addr:
+                        item.address = html_addr
+                    if not item.published_at and html_pub:
+                        item.published_at = html_pub
                 total_views, today_views = extract_views({}, html_text=html_text)
                 if total_views is not None:
                     item.total_views = total_views

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "avito-sdk"
-version = "0.4.10"
+version = "0.4.11"
 description = "Высокопроизводительный парсер Авито (Avito) и Python SDK: нативный HTTP + Safari iOS / Chrome TLS, пул прокси с pacing и cooldown, раздельный прокси для Telegram, Desktop GUI (.exe), трекер цен, CLI и MCP-сервер"
 readme = "README.md"
 authors = [
@@ -46,7 +46,8 @@ classifiers = [
 dependencies = [
     "beautifulsoup4>=4.10.0",
     "openpyxl>=3.0.0",
-    "requests>=2.28.0",
+    "pysocks>=1.7.1",
+    "requests[socks]>=2.28.0",
     "tomli>=2.0.0; python_version < '3.11'",
 ]
 

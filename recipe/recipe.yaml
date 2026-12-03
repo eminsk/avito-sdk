@@ -1,6 +1,6 @@
 context:
   name: avito-sdk
-  version: "0.4.10"
+  version: "0.4.11"
 
 package:
   name: ${{ name }}
@@ -29,6 +29,7 @@ requirements:
     - python >=3.8
     - beautifulsoup4 >=4.10.0
     - openpyxl >=3.0.0
+    - pysocks >=1.7.1
     - requests >=2.28.0
 
 tests:
