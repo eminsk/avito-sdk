@@ -777,7 +777,7 @@ class AvitoGUIApp:
 
         self.ent_proxy_str = ctk.CTkEntry(
             card,
-            placeholder_text="Например: логин:пароль@mproxy.site:23915  или  user:pass@host:port",
+            placeholder_text="Например: логин:пароль@mproxy.site:8000  или  user:pass@host:port",
             width=650,
         )
         self.ent_proxy_str.pack(anchor="w", padx=20, pady=(0, 10))
@@ -1309,10 +1309,18 @@ class AvitoGUIApp:
                     proxy=proxy or None,
                     storage_path=str(_get_base_dir() / "storage" / "cookies_external.json"),
                 )
+                cached_id = spfa_provider.last_id if spfa_provider.last_cookies else None
                 ext_cookies, ext_ua = spfa_provider.get_cookies()
                 if ext_cookies:
                     cookies.update(ext_cookies)
-                    self.log(f"🔑 Подключены cookies spfa.pro ({len(ext_cookies)} шт.)")
+                    if cached_id and spfa_provider.last_id == cached_id:
+                        self.log(
+                            f"🔑 Подключены кэшированные cookies spfa.pro (id={spfa_provider.last_id}, {len(ext_cookies)} шт., без списания)"
+                        )
+                    elif spfa_provider.last_id:
+                        self.log(f"🔑 Подключены cookies spfa.pro (id={spfa_provider.last_id}, {len(ext_cookies)} шт.)")
+                    else:
+                        self.log(f"🔑 Подключены cookies spfa.pro ({len(ext_cookies)} шт.)")
                 if ext_ua or spfa_provider.user_agent:
                     user_agent = ext_ua or spfa_provider.user_agent
                 if spfa_provider.fingerprint:
@@ -1358,6 +1366,7 @@ class AvitoGUIApp:
                     proxies=proxies_text or None,
                     proxy_change_url=proxy_change or None,
                     cookies=cookies or None,
+                    cookies_provider=_spfa,
                     user_agent=user_agent,
                     fingerprint=fingerprint,
                     max_retries=retries,
@@ -1557,6 +1566,11 @@ class AvitoGUIApp:
                 except Exception:
                     seeded_urls = set()
 
+            if spfa_provider is not None and spfa_provider.last_cookies:
+                cookies.update(spfa_provider.last_cookies)
+                user_agent = spfa_provider.user_agent or user_agent
+                fingerprint = spfa_provider.fingerprint or fingerprint
+
             client = AvitoClient(
                 proxy=self.config.proxy_string or None,
                 proxies=self.config.proxies_text or None,
@@ -1564,6 +1578,7 @@ class AvitoGUIApp:
                 cookies=cookies or None,
                 user_agent=user_agent,
                 fingerprint=fingerprint,
+                cookies_provider=spfa_provider,
                 enable_tracking=False,
                 tracker_db=None,
             )
@@ -1581,8 +1596,11 @@ class AvitoGUIApp:
             enrich_candidates = bool(getattr(self.config, "enrich_details", True))
             has_pool = bool(client and client.transport.has_proxy_pool)
             has_rotation = bool(client and client.transport.proxy_change_url)
+            waf_cycle_streak = 0
 
             while not self.stop_event.is_set():
+                cycle_waf_errors = 0
+                cycle_successes = 0
                 for idx, url in enumerate(self.config.urls):
                     if self.stop_event.is_set():
                         break
@@ -1594,22 +1612,10 @@ class AvitoGUIApp:
                     try:
                         raw_items = client.scrape_page_items(norm_url)
 
-                        if (
-                            not raw_items
-                            and spfa_provider is not None
-                            and not spfa_provider.is_in_cooldown
-                        ):
-                            self.log("🔄 Обновление cookies через spfa.pro и повтор запроса...")
-                            try:
-                                new_cookies, _ua = spfa_provider.unblock_or_refresh()
-                                if new_cookies:
-                                    spfa_provider.apply_to_transport(client.transport)
-                                    raw_items = client.scrape_page_items(norm_url)
-                            except Exception as spfa_err:
-                                self.log(f"Ошибка обновления cookies spfa.pro: {spfa_err}")
-
                         if not raw_items:
                             had_waf_or_empty = True
+                        else:
+                            cycle_successes += 1
 
                         self.stats_checks += 1
 
@@ -1659,7 +1665,22 @@ class AvitoGUIApp:
 
                     except Exception as e:
                         had_waf_or_empty = True
+                        err_low = str(e).lower()
+                        is_waf_err = any(tok in err_low for tok in ("403", "429", "439", "security challenge", "waf"))
+                        if is_waf_err:
+                            cycle_waf_errors += 1
                         self.log(f"Ошибка при запросе к Avito: {e}")
+                        if (
+                            is_waf_err
+                            and not has_pool
+                            and not has_rotation
+                            and cycle_waf_errors >= 2
+                            and idx < len(self.config.urls) - 1
+                        ):
+                            self.log(
+                                "🛡️ Зафиксировано несколько подряд блокировок WAF на одном IP — пропускаю оставшиеся ссылки цикла, чтобы не усугубить бан."
+                            )
+                            break
 
                     # Respectful, interruptible delay between URLs (especially without proxy pool)
                     is_last_url = idx == len(self.config.urls) - 1
@@ -1677,10 +1698,22 @@ class AvitoGUIApp:
                 if self.stop_event.is_set():
                     break
 
-                # Jittered sleep interval
+                if cycle_successes > 0:
+                    waf_cycle_streak = 0
+                elif cycle_waf_errors > 0 and not has_pool and not has_rotation:
+                    waf_cycle_streak += 1
+
+                # Jittered sleep interval (with exponential cooldown when single IP stays WAF-throttled)
                 jitter = random.uniform(0.9, 1.15)
                 sleep_time = max(5.0, self.config.interval_sec * jitter)
-                self.log(f"Пауза перед следующей проверкой: {sleep_time:.1f} сек.")
+                if waf_cycle_streak > 0 and not has_pool and not has_rotation:
+                    waf_backoff = min(300.0, 60.0 * (2 ** min(waf_cycle_streak - 1, 2)))
+                    sleep_time = max(sleep_time, waf_backoff)
+                    self.log(
+                        f"🛡️ Режим остывания WAF (цикл #{waf_cycle_streak}, профиль TLS={client.transport.impersonate}): пауза {sleep_time:.0f} сек."
+                    )
+                else:
+                    self.log(f"Пауза перед следующей проверкой: {sleep_time:.1f} сек.")
                 self.stop_event.wait(timeout=sleep_time)
 
         except Exception as e:

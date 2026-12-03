@@ -408,13 +408,15 @@ def _score_embedded_candidate(d: Dict[str, Any]) -> int:
         score += 5
         if any(search.get(k) for k in ("catalog", "items", "allItems")):
             score += 10
-        screen_items = nested_get(
-            search, "screenLayout", "screenContent", "main", "params", "screenFeed", "items"
+        screen_items = (
+            nested_get(search, "screenLayout", "screenContent", "main", "params", "screenFeed", "items")
+            or nested_get(search, "screenFeed", "items")
         )
         if isinstance(screen_items, list) and screen_items:
             score += 12
-    screen_items_root = nested_get(
-        d, "screenLayout", "screenContent", "main", "params", "screenFeed", "items"
+    screen_items_root = (
+        nested_get(d, "screenLayout", "screenContent", "main", "params", "screenFeed", "items")
+        or nested_get(d, "screenFeed", "items")
     )
     if isinstance(screen_items_root, list) and screen_items_root:
         score += 12
@@ -522,10 +524,14 @@ def _collect_images_from_obj(raw: Any) -> List[str]:
                         _add(_pick_best_image_url(entry))
                     else:
                         _add(entry)
-        if isinstance(gallery.get("elements"), list):
-            for el in gallery["elements"]:
-                if isinstance(el, dict) and isinstance(el.get("image"), dict):
-                    _add(_pick_best_image_url(el["image"]))
+        for container_key in ("elements", "items"):
+            entries = gallery.get(container_key)
+            if isinstance(entries, list):
+                for el in entries:
+                    if not isinstance(el, dict):
+                        continue
+                    img_obj = el.get("image") if isinstance(el.get("image"), dict) else el
+                    _add(_pick_best_image_url(img_obj))
 
     for list_key in ("galleryItems", "images", "photos", "imageUrls", "image_urls"):
         vals = raw.get(list_key)
@@ -721,6 +727,14 @@ def parse_raw_item(raw: Dict[str, Any]) -> Optional[Item]:
     if not isinstance(raw, dict):
         return None
 
+    # Unwrap Beduin v2 wrapper {"elementData": {"itemSnippet": {...}}}
+    if isinstance(raw.get("elementData"), dict):
+        ed = raw["elementData"]
+        if isinstance(ed.get("itemSnippet"), dict):
+            raw = ed
+        elif ed.get("id") or ed.get("itemId") or isinstance(ed.get("item"), dict):
+            raw = ed
+
     # Ignore advertising banners inside screenFeed
     if "advBanner" in raw and "itemSnippet" not in raw:
         return None
@@ -733,7 +747,7 @@ def parse_raw_item(raw: Dict[str, Any]) -> Optional[Item]:
         analytics = snippet.get("analytics") if isinstance(snippet.get("analytics"), dict) else {}
         inner_item = snippet.get("item") if isinstance(snippet.get("item"), dict) else {}
         merged = dict(snippet)
-        merged.update({k: v for k, v in inner_item.items() if v is not None and v != ""})
+        merged.update({k: v for k, v in inner_item.items() if v is not None and v != "" and v != {} and v != []})
         raw = merged
     elif "value" in raw and isinstance(raw["value"], dict):
         # Handle mobile wrapper {"type": "item", "value": {...}}
@@ -951,6 +965,9 @@ def extract_catalog_items(payload: Any) -> List[Item]:
         payload.get("catalog"),
         result.get("catalog") if isinstance(result, dict) else None,
         search_cand.get("catalog") if isinstance(search_cand, dict) else None,
+        search_cand.get("screenFeed") if isinstance(search_cand, dict) else None,
+        result.get("screenFeed") if isinstance(result, dict) else None,
+        payload.get("screenFeed"),
         nested_get(search_cand, "screenLayout", "screenContent", "main", "params", "screenFeed"),
         nested_get(result, "screenLayout", "screenContent", "main", "params", "screenFeed"),
         nested_get(payload, "screenLayout", "screenContent", "main", "params", "screenFeed"),

@@ -81,6 +81,31 @@ class AvitoClient:
         from avito_sdk.vk import VKNotifier
 
         self.modems_count = max(1, int(modems_count))
+        cookies_provider = kwargs.get("cookies_provider")
+        spfa_key = kwargs.get("spfa_api_key") or kwargs.get("cookies_api_key")
+        if cookies_provider is None and spfa_key:
+            from avito_sdk.cookies import ExternalApiCookiesProvider
+
+            cookies_provider = ExternalApiCookiesProvider(
+                api_key=str(spfa_key),
+                proxy=proxy,
+                purchase_cooldown=int(kwargs.get("purchase_cooldown", 600) or 600),
+            )
+            try:
+                ext_cookies, ext_ua = cookies_provider.get_cookies()
+                if ext_cookies:
+                    merged_cookies = dict(ext_cookies)
+                    if cookies:
+                        merged_cookies.update(cookies)
+                    cookies = merged_cookies
+                if not user_agent:
+                    user_agent = ext_ua or cookies_provider.user_agent
+                if not fingerprint and cookies_provider.fingerprint:
+                    fingerprint = cookies_provider.fingerprint
+            except Exception as spfa_err:
+                logger.warning(f"[SPFA] Initial cookie setup skipped: {spfa_err}")
+
+        self.cookies_provider = cookies_provider
         self.transport = SyncHttpTransport(
             proxy=proxy,
             proxies=proxies,
@@ -94,6 +119,8 @@ class AvitoClient:
             user_agent=user_agent,
             fingerprint=fingerprint,
             impersonate=kwargs.get("impersonate", "auto"),
+            cookies_provider=cookies_provider,
+            block_threshold=int(kwargs.get("block_threshold", 3) or 3),
         )
         self.tracker = PriceTracker(db_path=tracker_db) if (enable_tracking and tracker_db) else None
         if telegram_notifier is not None:
@@ -204,6 +231,9 @@ class AvitoClient:
             proxy_min_interval=cfg.proxy_min_interval,
             proxy_cooldown=cfg.proxy_cooldown,
             impersonate=cfg.impersonate,
+            cookies_api_key=cfg.cookies_api_key,
+            purchase_cooldown=cfg.purchase_cooldown,
+            block_threshold=cfg.block_threshold,
             timeout=cfg.timeout,
             max_retries=cfg.max_count_of_retry,
             tracker_db=resolved_db,
@@ -843,8 +873,19 @@ class AvitoClient:
                 seeded_urls = set()
 
         all_alerted: List[Item] = []
+        waf_cycle_streak = 0
+        has_rotation = isinstance(getattr(self.transport, "proxy_change_url", None), str) and bool(
+            getattr(self.transport, "proxy_change_url", None)
+        )
+        has_mobileproxy = isinstance(getattr(self.transport, "mobileproxy_key", None), str) and bool(
+            getattr(self.transport, "mobileproxy_key", None)
+        )
+        has_pool = getattr(self.transport, "has_proxy_pool", None) is True
+        is_static_single_ip = not (has_pool or has_rotation or has_mobileproxy)
 
         while not stop_ev.is_set():
+            cycle_waf_errors = 0
+            cycle_successes = 0
             for idx, norm_url in enumerate(target_urls):
                 if stop_ev.is_set():
                     break
@@ -852,6 +893,7 @@ class AvitoClient:
                 is_url_first_pass = seed_initial and (norm_url not in seeded_urls)
                 try:
                     raw_items = self.scrape_page_items(norm_url)
+                    cycle_successes += 1
                     if raw_items:
                         feed_items, notify_pairs = evaluate_and_process_feed_items(
                             raw_items,
@@ -902,7 +944,16 @@ class AvitoClient:
                         elif notify_pairs:
                             logger.info(f"[Monitor] Sent {len(notify_pairs)} new alert(s) for {norm_url[:60]}")
                 except Exception as exc:
+                    msg_low = str(exc).lower()
+                    is_waf = any(tok in msg_low for tok in ("403", "429", "439", "captcha", "challenge", "доступ ограничен"))
+                    if is_waf:
+                        cycle_waf_errors += 1
                     logger.warning(f"[Monitor] Poll error on {norm_url[:60]}: {exc}")
+                    if is_waf and is_static_single_ip and cycle_waf_errors >= 2 and idx < len(target_urls) - 1:
+                        logger.warning(
+                            f"[Monitor] Static IP hit {cycle_waf_errors} WAF/rate-limit blocks in a row — stopping cycle early for cooldown."
+                        )
+                        break
 
                 if idx < len(target_urls) - 1 and pause_between_links > 0:
                     if stop_ev.wait(timeout=pause_between_links):
@@ -911,7 +962,18 @@ class AvitoClient:
             if once or stop_ev.is_set():
                 break
 
-            sleep_sec = max(5.0, float(interval_sec) * random.uniform(0.9, 1.15))
+            if cycle_waf_errors > 0 and cycle_successes == 0:
+                waf_cycle_streak += 1
+                waf_cooldown = min(300.0, 60.0 * (2 ** (waf_cycle_streak - 1)))
+                sleep_sec = max(waf_cooldown, float(interval_sec) * random.uniform(0.95, 1.2))
+                logger.warning(
+                    f"[Monitor] All links blocked/rate-limited this cycle (streak={waf_cycle_streak}). "
+                    f"Cooling down {int(sleep_sec)}s before next cycle."
+                )
+            else:
+                waf_cycle_streak = 0
+                sleep_sec = max(5.0, float(interval_sec) * random.uniform(0.9, 1.15))
+
             if stop_ev.wait(timeout=sleep_sec):
                 break
 

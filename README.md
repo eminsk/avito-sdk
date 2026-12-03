@@ -6,7 +6,7 @@
   <b>Высокопроизводительный парсер Avito, автономный Desktop GUI (Windows .exe), интерактивный Telegram-бот, мониторинг цен, CLI и MCP-сервер.</b>
 </p>
 
-[![Релиз](https://img.shields.io/badge/релиз-v0.4.11-0969da.svg?style=flat&logo=github)](https://github.com/eminsk/avito-sdk/releases/tag/v0.4.11)
+[![Релиз](https://img.shields.io/badge/релиз-v0.4.12-0969da.svg?style=flat&logo=github)](https://github.com/eminsk/avito-sdk/releases/tag/v0.4.12)
 [![Документация RU/EN](https://img.shields.io/badge/Документация-RU_%2F_EN-00f0ff.svg?style=flat&logo=readthedocs&logoColor=white)](https://eminsk.github.io/avito-sdk.html)
 [![Glama MCP Server](https://glama.ai/mcp/servers/eminsk/avito-sdk/badges/score.svg)](https://glama.ai/mcp/servers/eminsk/avito-sdk)
 [![Бесплатный тест прокси 3 часа](https://img.shields.io/badge/Прокси_без_VPN-Тест_3_часа_бесплатно-00C853?style=flat&logo=cloudflare&logoColor=white)](https://mobileproxy.rent/user.html?free&p=279117)
@@ -14,7 +14,7 @@
 [![Скачивания PyPI](https://img.shields.io/pypi/dm/avito-sdk.svg?style=flat&logo=pypi)](https://pypi.org/project/avito-sdk/)
 [![Python](https://img.shields.io/badge/python-3.8%20--%203.16+%20%7C%20PyPy%20%7C%20No--GIL-3776AB.svg?style=flat&logo=python&logoColor=white)](https://pypi.org/project/avito-sdk/)
 [![uv](https://img.shields.io/badge/uv-package%20manager-DE5FE9.svg?style=flat)](https://github.com/astral-sh/uv)
-[![Тесты](https://img.shields.io/badge/pytest-117%20passed-2ea44f.svg?style=flat&logo=pytest&logoColor=white)](https://github.com/eminsk/avito-sdk/tree/main/tests)
+[![Тесты](https://img.shields.io/badge/pytest-121%20passed-2ea44f.svg?style=flat&logo=pytest&logoColor=white)](https://github.com/eminsk/avito-sdk/tree/main/tests)
 [![Desktop GUI](https://img.shields.io/badge/Desktop%20GUI-Windows%20.exe%20%7C%20CustomTkinter-blueviolet.svg?style=flat)](https://github.com/eminsk/avito-sdk#desktop-gui)
 [![MCP](https://img.shields.io/badge/MCP-3%20инструмента%20JSON--RPC%202.0-00C853.svg?style=flat)](https://github.com/eminsk/avito-sdk#mcp-server-for-ai-agents)
 [![Telegram Канал](https://img.shields.io/badge/Telegram_Канал-@avito__sdk__pro-26A5E4?style=flat&logo=telegram&logoColor=white)](https://t.me/avito_sdk_pro)
@@ -132,8 +132,12 @@ conda install -c conda-forge avito-sdk
 
 ---
 
-## 🌟 Что нового в версиях 0.4.7 – 0.4.11
+## 🌟 Что нового в версиях 0.4.7 – 0.4.12
 
+- 🛠️ **Стабильный парсинг со статических серверных прокси, защита баланса `spfa.pro` и Beduin v2 (`v0.4.12`)**:
+  - Устранено повторное списание `spfa.pro` (сохранение `last_purchase_at`, `unblock_attempts`, `status_history` и `blocked_until_wall` на диск в `cookies_external.json`, соблюдение `purchase_cooldown`, `"mobile": true` для `/cookies/mobile/`, автоматический вызов `handle_block()` из `SyncHttpTransport`, `AsyncHttpTransport`, `AvitoClient` и GUI).
+  - Исправлен рассинхрон TLS-отпечатка и `User-Agent` (подбор `chrome` vs Safari iOS, прогрев сессии через `/favicon.ico` для получения `u`/`v`/`h_u`, удаление одноразовых `_avisc`/`pow_challenge`, откат `60с → 300с` и досрочное прерывание цикла на статическом IP после 2 подряд `403`/`429`/`439`).
+  - Добавлена поддержка свежей Beduin v2 обёртки `elementData.itemSnippet`, прямого `search.screenFeed` и `gallery.items` в `extractors.py`.
 - ⚡ **Снайпинг 24/7 (GUI & VPS), раздельный ЧС, богатые фото-карточки в Telegram и парсер `freeForm` (`v0.4.11`)**:
   двухэтапная фильтрация перед дозагрузкой карточек (`AdsFilter.matches_preliminary`), раздельные чёрные списки для заголовка и описания (`=слово`, `whole_words`, `seller_blacklist`, `max_age` / `max_age_minutes`), сортировка по дате (`s=104`), альбомы до 10 фото в Telegram с UTF-16 защитой лимита 1024 символа, нативный `pysocks` для SOCKS5-прокси, парсер карточек `m.avito.ru` `freeForm` (`addressLabel`, `oldPrice`, `sortTimeGrid`, `sellerAndRatingSellerLabel`) и headless-демон `avito-sdk monitor` с импортом `gui_config.json`.
 - 🛡️ **Устойчивость прямого IP без прокси, SPFA cooldown и стабильные TLS-профили (`v0.4.10`)**:

@@ -21,6 +21,7 @@ from avito_sdk.proxy_pool import ProxyPool, ProxySlot, normalize_proxy_url, pars
 logger = logging.getLogger("avito_sdk")
 
 _UNSET = object()
+_REAL_SESSION_MARKER = object()
 
 try:
     import curl_cffi  # noqa: F401
@@ -291,6 +292,8 @@ class _TransportBase:
         verify: str | bool | None = None,
         user_agent: Optional[str] = None,
         fingerprint: Optional[dict] = None,
+        cookies_provider: Optional[Any] = None,
+        block_threshold: int = 3,
     ) -> None:
         merged_proxies = parse_proxy_list(proxy)
         for p in parse_proxy_list(proxies):
@@ -306,6 +309,10 @@ class _TransportBase:
             self.proxy_change_url = proxy_change_url
         self.mobileproxy_key = mobileproxy_key
         self.cookies: Dict[str, str] = dict(cookies) if cookies else {}
+        self.cookies_provider = cookies_provider
+        self.block_threshold = max(1, int(block_threshold or 3))
+        self._consecutive_blocks: int = 0
+        self._warmed_keys: Set[str] = set()
         self.timeout = timeout
         self.max_retries = max_retries
         self._default_impersonate = (impersonate or "auto").strip()
@@ -334,31 +341,78 @@ class _TransportBase:
         """True when multiple proxies are configured for pooled rotation and failover."""
         return self.proxy_pool.is_multi
 
+    @staticmethod
+    def _derive_impersonate_for_ua(ua: str) -> Optional[str]:
+        low = ua.lower()
+        if not low:
+            return None
+        if "iphone" in low or "ipad" in low or ("safari" in low and "chrome" not in low):
+            return pick_safari_ios_impersonate()
+        if "chrome" in low or "windows" in low or "android" in low or "edg" in low:
+            return "chrome"
+        return None
+
     def _sync_profile_from_fingerprint(self) -> None:
         """Align transport TLS impersonation and User-Agent with the active fingerprint."""
         if isinstance(self.fingerprint, dict):
-            fp_imp = self.fingerprint.get("impersonate")
-            if isinstance(fp_imp, str) and fp_imp.strip():
-                self.impersonate = fp_imp.strip()
-                self._using_fp_impersonate = True
-            else:
-                self._using_fp_impersonate = False
-                if self._auto_impersonate:
-                    if not is_safari_impersonate(getattr(self, "impersonate", None)):
-                        self.impersonate = pick_safari_ios_impersonate()
-                else:
-                    self.impersonate = self._default_impersonate
             fp_headers = self.fingerprint.get("headers")
             if not self.user_agent and isinstance(fp_headers, dict):
                 for hk, hv in fp_headers.items():
                     if str(hk).lower() == "user-agent" and hv:
                         self.user_agent = str(hv)
                         break
+            fp_imp = self.fingerprint.get("impersonate")
+            if isinstance(fp_imp, str) and fp_imp.strip():
+                self.impersonate = fp_imp.strip()
+                self._using_fp_impersonate = True
+            else:
+                derived = self._derive_impersonate_for_ua(self.user_agent or "")
+                if derived and not is_safari_impersonate(derived):
+                    self.impersonate = derived
+                    self._using_fp_impersonate = True
+                else:
+                    self._using_fp_impersonate = False
+                    if self._auto_impersonate:
+                        if not is_safari_impersonate(getattr(self, "impersonate", None)):
+                            self.impersonate = pick_safari_ios_impersonate()
+                    else:
+                        self.impersonate = self._default_impersonate
 
     def _rotate_auto_impersonate(self) -> None:
         """Switch to another native iOS Safari TLS profile if auto impersonation is active."""
         if self._auto_impersonate and not self._using_fp_impersonate:
             self.impersonate = pick_safari_ios_impersonate(exclude=self.impersonate)
+
+    def _strip_challenge_cookies(self, session: Any = None) -> None:
+        """Drop transient challenge cookies (_avisc, pow_challenge) without discarding session telemetry."""
+        for bad_name in ("_avisc", "pow_challenge"):
+            self.cookies.pop(bad_name, None)
+            if session is not None and hasattr(session, "cookies"):
+                try:
+                    if isinstance(session.cookies, dict):
+                        session.cookies.pop(bad_name, None)
+                    elif hasattr(session.cookies, "delete"):
+                        session.cookies.delete(bad_name)
+                except Exception:
+                    pass
+
+    def _sync_cookies_from_response(self, resp: Any) -> None:
+        """Persist benign Avito telemetry cookies (u, v, h_u, srv_id) back into transport & provider."""
+        raw_cookies = getattr(resp, "cookies", None)
+        if raw_cookies:
+            try:
+                cookie_map = dict(raw_cookies)
+            except Exception:
+                cookie_map = {}
+            for k, v in cookie_map.items():
+                if k in ("_avisc", "pow_challenge") or not k or v is None:
+                    continue
+                self.cookies[str(k)] = str(v)
+        if self.cookies_provider is not None and hasattr(self.cookies_provider, "update_from_response"):
+            try:
+                self.cookies_provider.update_from_response(resp)
+            except Exception:
+                pass
 
     @staticmethod
     def _merge_headers_ci(base: dict, overrides: dict) -> dict:
@@ -399,8 +453,11 @@ class _TransportBase:
                         ua_val = str(hv)
                         break
             is_mobile_ua = any(tok in ua_val for tok in ("Mobile", "Android", "iPhone"))
+            if is_mobile_ua:
+                target_url = _rewrite_mobile_avito_url(url)
             if fp_headers:
-                headers = self._merge_headers_ci(WEB_HEADERS, fp_headers)
+                base_hdrs = get_random_mobile_headers(accept_html=True, profile="ios") if is_mobile_ua else WEB_HEADERS
+                headers = self._merge_headers_ci(base_hdrs, fp_headers)
                 if custom_ua and not any(str(k).lower() == "user-agent" for k in fp_headers):
                     headers = self._merge_headers_ci(headers, {"User-Agent": custom_ua})
             elif is_mobile_ua:
@@ -447,6 +504,40 @@ class _TransportBase:
             return False, 0.0
         return True, 4.0 + random.uniform(0.5, 1.5)
 
+    @staticmethod
+    def _resolve_warmup_target(url: str) -> Optional[Tuple[str, str]]:
+        """Return (host, warmup_url) for initial benign session cookie initialization on Avito."""
+        from urllib.parse import urlsplit
+
+        if "avito.ru" not in url:
+            return None
+        parts = urlsplit(url)
+        host = (parts.netloc or "").lower()
+        if not host.endswith("avito.ru"):
+            return None
+        path = (parts.path or "").lower()
+        if path in ("/favicon.ico", "/robots.txt"):
+            return None
+        return host, f"https://{host}/favicon.ico"
+
+    def _needs_warmup(self, session: Any, warm_key: str) -> bool:
+        """Return True when a real transport session has not yet obtained baseline Avito cookies."""
+        if getattr(session, "_avito_real_marker", None) is not _REAL_SESSION_MARKER:
+            return False
+        if warm_key in self._warmed_keys:
+            return False
+        jar_keys: Set[str] = set(self.cookies.keys())
+        raw_jar = getattr(session, "cookies", None)
+        if raw_jar:
+            try:
+                jar_keys.update(str(k) for k in raw_jar.keys())
+            except Exception:
+                pass
+        if any(tok in jar_keys for tok in ("u", "v", "h_u", "ft")):
+            self._warmed_keys.add(warm_key)
+            return False
+        return True
+
     def _format_request_failure(
         self, prefix: str, attempts_done: int, url: str, last_error: Optional[BaseException]
     ) -> str:
@@ -474,6 +565,8 @@ class SyncHttpTransport(_TransportBase):
         proxies: Optional[Union[str, Path, Sequence[str]]] = None,
         proxy_min_interval: Optional[float] = None,
         proxy_cooldown: float = 60.0,
+        cookies_provider: Optional[Any] = None,
+        block_threshold: int = 3,
         **kwargs,
     ):
         self._init_common(
@@ -490,6 +583,8 @@ class SyncHttpTransport(_TransportBase):
             verify=verify,
             user_agent=user_agent,
             fingerprint=fingerprint,
+            cookies_provider=cookies_provider,
+            block_threshold=block_threshold,
         )
         self._rotation_lock = threading.Lock()
         self._last_rotation_ts = 0.0
@@ -516,6 +611,7 @@ class SyncHttpTransport(_TransportBase):
             self.user_agent = user_agent
         if cookies:
             self.cookies.update(cookies)
+        self._warmed_keys.clear()
         self._sync_profile_from_fingerprint()
         self._recycle_all_sessions()
 
@@ -616,6 +712,10 @@ class SyncHttpTransport(_TransportBase):
                 session.proxies = {"http": target_proxy, "https": target_proxy}
             if self.cookies:
                 session.cookies.update(self.cookies)
+            try:
+                setattr(session, "_avito_real_marker", _REAL_SESSION_MARKER)
+            except Exception:
+                pass
             return session
         except ImportError:
             import requests
@@ -627,6 +727,10 @@ class SyncHttpTransport(_TransportBase):
                 session.proxies = {"http": target_proxy, "https": target_proxy}
             if self.cookies:
                 session.cookies.update(self.cookies)
+            try:
+                setattr(session, "_avito_real_marker", _REAL_SESSION_MARKER)
+            except Exception:
+                pass
             return session
 
     def refresh_cookies(self, *args, **kwargs) -> Dict[str, str]:
@@ -697,6 +801,29 @@ class SyncHttpTransport(_TransportBase):
                 time.sleep(wait)
             self._last_request_ts = time.monotonic()
 
+    def _ensure_warmed_sync(self, session: Any, slot: Optional[ProxySlot], url: str) -> None:
+        warm_info = self._resolve_warmup_target(url)
+        if not warm_info:
+            return
+        host, warm_url = warm_info
+        proxy_key = slot.url if slot else (self.proxy or "__direct__")
+        warm_key = f"{proxy_key}|{host}"
+        if not self._needs_warmup(session, warm_key):
+            return
+        self._warmed_keys.add(warm_key)
+        try:
+            warm_resp = session.request(
+                method="GET",
+                url=warm_url,
+                headers={"referer": f"https://{host}/"},
+                timeout=min(self.timeout, 12),
+            )
+            if getattr(warm_resp, "status_code", 0) == 200:
+                self._sync_cookies_from_response(warm_resp)
+                time.sleep(random.uniform(0.9, 1.5))
+        except Exception as exc:
+            logger.debug(f"Session warmup on {warm_url} skipped: {exc}")
+
     def request(
         self,
         method: str,
@@ -726,6 +853,8 @@ class SyncHttpTransport(_TransportBase):
             if self.cookies and hasattr(session, "cookies"):
                 session.cookies.update(self.cookies)
 
+            self._ensure_warmed_sync(session, slot, url)
+
             try:
                 resp = session.request(
                     method=method,
@@ -743,6 +872,8 @@ class SyncHttpTransport(_TransportBase):
                     if self.has_proxy_pool and slot is not None:
                         if not allow_rotation:
                             return resp
+                        self._strip_challenge_cookies(session)
+                        self._sync_cookies_from_response(resp)
                         cd = self.proxy_pool.mark_blocked(slot, reason=f"WAF {resp.status_code}")
                         excluded_proxies.add(slot.url)
                         self._discard_session_for_slot(slot)
@@ -756,51 +887,92 @@ class SyncHttpTransport(_TransportBase):
                             break
                         continue
 
-                    if is_waf_challenge:
-                        logger.warning(f"Avito security challenge/block detected (status {resp.status_code}) on {url}")
-                        if self.proxy_change_url and allow_rotation:
-                            self.rotate_proxy_ip()
-                            logger.info(
-                                f"[ProxyAudit] [OK] Mobile proxy IP rotated successfully (cause: WAF {resp.status_code}). "
-                                f"Total rotations in session: {self.ip_rotations}."
-                            )
-                            time.sleep(3.5)
-                        elif not allow_rotation:
-                            return resp
-                        elif not self.proxy_change_url:
-                            from avito_sdk.mobileproxy import DEFAULT_FREE_TRIAL_URL
-                            self._discard_session_for_slot(slot)
-                            self._rotate_auto_impersonate()
-                            should_retry, delay = self._direct_waf_retry_plan(attempt)
-                            logger.warning(
-                                f"[ProxyAudit] [WARN] Avito WAF block ({resp.status_code}) on {url}. "
-                                "Request made without mobile proxy IP rotation. "
-                                f"For reliable high-volume scraping, connect MobileProxy.space (trial: {DEFAULT_FREE_TRIAL_URL})."
-                            )
-                            if not should_retry:
-                                break
-                            time.sleep(delay)
-                        continue
-                    else:
-                        if not allow_rotation:
-                            return resp
-                        # Transient 403 without IP rotation: reset session/profile cleanly, avoid hammering
-                        self._discard_session_for_slot(slot)
-                        self._rotate_auto_impersonate()
-                        if not self.proxy_change_url:
-                            should_retry, delay = self._direct_waf_retry_plan(attempt)
-                            if not should_retry:
-                                break
-                            time.sleep(delay)
-                        else:
-                            time.sleep(0.8 + random.uniform(0.2, 0.5))
+                    if not allow_rotation:
+                        self._strip_challenge_cookies(session)
+                        return resp
+
+                    self._consecutive_blocks += 1
+                    self._strip_challenge_cookies(session)
+                    self._sync_cookies_from_response(resp)
+
+                    if self.proxy_change_url:
+                        if is_waf_challenge:
+                            logger.warning(f"Avito security challenge/block detected (status {resp.status_code}) on {url}")
+                        self.rotate_proxy_ip()
+                        self._warmed_keys.clear()
+                        if (
+                            self.cookies_provider is not None
+                            and not getattr(self.cookies_provider, "is_in_cooldown", False)
+                            and self._consecutive_blocks >= self.block_threshold
+                        ):
+                            try:
+                                self.cookies_provider.handle_block()
+                                self.cookies_provider.apply_to_transport(self)
+                            except Exception as cp_err:
+                                logger.warning(f"SPFA refresh after IP rotation skipped: {cp_err}")
+                        self._consecutive_blocks = 0
+                        logger.info(
+                            f"[ProxyAudit] [OK] Mobile proxy IP rotated successfully (cause: WAF {resp.status_code}). "
+                            f"Total rotations in session: {self.ip_rotations}."
+                        )
+                        time.sleep(3.5 if is_waf_challenge else (0.8 + random.uniform(0.2, 0.5)))
                         continue
 
+                    # Static proxy or direct IP recovery without IP rotation URL
+                    from avito_sdk.mobileproxy import DEFAULT_FREE_TRIAL_URL
+
+                    should_retry, delay = self._direct_waf_retry_plan(attempt)
+                    recovered_spfa = False
+                    if (
+                        self.cookies_provider is not None
+                        and not getattr(self.cookies_provider, "is_in_cooldown", False)
+                        and should_retry
+                    ):
+                        try:
+                            logger.info(
+                                f"[AutoRecovery] WAF {resp.status_code} — обновляем сессию через spfa.pro /unblock/..."
+                            )
+                            self.cookies_provider.handle_block()
+                            self.cookies_provider.apply_to_transport(self)
+                            recovered_spfa = True
+                        except Exception as spfa_err:
+                            logger.warning(f"[AutoRecovery] spfa.pro не обновил cookies: {spfa_err}")
+
+                    if not recovered_spfa:
+                        self._discard_session_for_slot(slot)
+                        self._rotate_auto_impersonate()
+                        self._warmed_keys.clear()
+                    else:
+                        self._consecutive_blocks = 0
+
+                    if is_waf_challenge:
+                        logger.warning(f"Avito security challenge/block detected (status {resp.status_code}) on {url}")
+                        logger.warning(
+                            f"[ProxyAudit] [WARN] Avito WAF block ({resp.status_code}) on {url}. "
+                            "Request made without mobile proxy IP rotation. "
+                            f"For reliable high-volume scraping, connect MobileProxy.space (trial: {DEFAULT_FREE_TRIAL_URL})."
+                        )
+                    else:
+                        logger.warning(
+                            f"[AutoRecovery] WAF {resp.status_code} (подряд: {self._consecutive_blocks}) — "
+                            f"обновлён профиль TLS ({self.impersonate}) и сессия."
+                        )
+
+                    if not should_retry:
+                        break
+                    if not recovered_spfa:
+                        time.sleep(delay)
+                    continue
+
                 if resp.status_code == 404:
+                    self._consecutive_blocks = 0
+                    self._sync_cookies_from_response(resp)
                     if slot is not None:
                         self.proxy_pool.mark_success(slot)
                     return resp
                 resp.raise_for_status()
+                self._consecutive_blocks = 0
+                self._sync_cookies_from_response(resp)
                 if slot is not None:
                     self.proxy_pool.mark_success(slot)
                 return resp
@@ -903,6 +1075,8 @@ class AsyncHttpTransport(_TransportBase):
         proxies: Optional[Union[str, Path, Sequence[str]]] = None,
         proxy_min_interval: Optional[float] = None,
         proxy_cooldown: float = 60.0,
+        cookies_provider: Optional[Any] = None,
+        block_threshold: int = 3,
         **kwargs,
     ):
         self._init_common(
@@ -919,6 +1093,8 @@ class AsyncHttpTransport(_TransportBase):
             verify=verify,
             user_agent=user_agent,
             fingerprint=fingerprint,
+            cookies_provider=cookies_provider,
+            block_threshold=block_threshold,
         )
         self._session = None
         self._pool_sessions: Dict[str, Any] = {}
@@ -938,6 +1114,7 @@ class AsyncHttpTransport(_TransportBase):
             self.user_agent = user_agent
         if cookies:
             self.cookies.update(cookies)
+        self._warmed_keys.clear()
         self._sync_profile_from_fingerprint()
         self._session = None
         self._pool_sessions.clear()
@@ -956,16 +1133,25 @@ class AsyncHttpTransport(_TransportBase):
                 sess.proxies = {"http": target_proxy, "https": target_proxy}
             if self.cookies:
                 sess.cookies.update(self.cookies)
+            try:
+                setattr(sess, "_avito_real_marker", _REAL_SESSION_MARKER)
+            except Exception:
+                pass
             return sess
         except ImportError:
             import httpx
 
-            return httpx.AsyncClient(
+            client = httpx.AsyncClient(
                 proxy=target_proxy,
                 cookies=self.cookies,
                 timeout=self.timeout,
                 verify=self.verify,
             )
+            try:
+                setattr(client, "_avito_real_marker", _REAL_SESSION_MARKER)
+            except Exception:
+                pass
+            return client
 
     async def _get_session(self):
         if self._session is None:
@@ -1064,6 +1250,31 @@ class AsyncHttpTransport(_TransportBase):
                 await asyncio.sleep(wait)
             self._last_request_ts = time.monotonic()
 
+    async def _ensure_warmed_async(self, session: Any, slot: Optional[ProxySlot], url: str) -> None:
+        import asyncio
+
+        warm_info = self._resolve_warmup_target(url)
+        if not warm_info:
+            return
+        host, warm_url = warm_info
+        proxy_key = slot.url if slot else (self.proxy or "__direct__")
+        warm_key = f"{proxy_key}|{host}"
+        if not self._needs_warmup(session, warm_key):
+            return
+        self._warmed_keys.add(warm_key)
+        try:
+            warm_resp = await session.request(
+                method="GET",
+                url=warm_url,
+                headers={"referer": f"https://{host}/"},
+                timeout=min(self.timeout, 12),
+            )
+            if getattr(warm_resp, "status_code", 0) == 200:
+                self._sync_cookies_from_response(warm_resp)
+                await asyncio.sleep(random.uniform(0.9, 1.5))
+        except Exception as exc:
+            logger.debug(f"Async session warmup on {warm_url} skipped: {exc}")
+
     async def request(
         self,
         method: str,
@@ -1094,6 +1305,8 @@ class AsyncHttpTransport(_TransportBase):
             if self.cookies and hasattr(session, "cookies"):
                 session.cookies.update(self.cookies)
 
+            await self._ensure_warmed_async(session, slot, url)
+
             try:
                 resp = await session.request(
                     method=method,
@@ -1111,6 +1324,8 @@ class AsyncHttpTransport(_TransportBase):
                     if self.has_proxy_pool and slot is not None:
                         if not allow_rotation:
                             return resp
+                        self._strip_challenge_cookies(session)
+                        self._sync_cookies_from_response(resp)
                         cd = self.proxy_pool.mark_blocked(slot, reason=f"WAF {resp.status_code}")
                         excluded_proxies.add(slot.url)
                         await self._discard_session_for_slot(slot)
@@ -1124,32 +1339,75 @@ class AsyncHttpTransport(_TransportBase):
                             break
                         continue
 
-                    logger.warning(f"Async Avito security challenge/block detected (status {resp.status_code}) on {url}")
-                    if self.proxy_change_url and allow_rotation:
-                        await self.rotate_proxy_ip()
-                        await asyncio.sleep(3.5)
-                    elif not allow_rotation:
+                    if not allow_rotation:
+                        self._strip_challenge_cookies(session)
                         return resp
-                    elif not self.proxy_change_url:
-                        from avito_sdk.mobileproxy import DEFAULT_FREE_TRIAL_URL
+
+                    self._consecutive_blocks += 1
+                    self._strip_challenge_cookies(session)
+                    self._sync_cookies_from_response(resp)
+                    logger.warning(f"Async Avito security challenge/block detected (status {resp.status_code}) on {url}")
+
+                    if self.proxy_change_url:
+                        await self.rotate_proxy_ip()
+                        self._warmed_keys.clear()
+                        if (
+                            self.cookies_provider is not None
+                            and not getattr(self.cookies_provider, "is_in_cooldown", False)
+                            and self._consecutive_blocks >= self.block_threshold
+                        ):
+                            try:
+                                await asyncio.to_thread(self.cookies_provider.handle_block)
+                                self.cookies_provider.apply_to_transport(self)
+                            except Exception as cp_err:
+                                logger.warning(f"Async SPFA refresh skipped: {cp_err}")
+                        self._consecutive_blocks = 0
+                        await asyncio.sleep(3.5)
+                        continue
+
+                    from avito_sdk.mobileproxy import DEFAULT_FREE_TRIAL_URL
+
+                    should_retry, delay = self._direct_waf_retry_plan(attempt)
+                    recovered_spfa = False
+                    if (
+                        self.cookies_provider is not None
+                        and not getattr(self.cookies_provider, "is_in_cooldown", False)
+                        and should_retry
+                    ):
+                        try:
+                            await asyncio.to_thread(self.cookies_provider.handle_block)
+                            self.cookies_provider.apply_to_transport(self)
+                            recovered_spfa = True
+                        except Exception as spfa_err:
+                            logger.warning(f"[AutoRecovery] Async spfa.pro refresh skipped: {spfa_err}")
+
+                    if not recovered_spfa:
                         await self._discard_session_for_slot(slot)
                         self._rotate_auto_impersonate()
-                        should_retry, delay = self._direct_waf_retry_plan(attempt)
-                        logger.warning(
-                            f"Async request rate limited ({resp.status_code}) on {url}. "
-                            f"Tip: Use real 4G/LTE mobile proxies from MobileProxy.space (Free 3h trial: {DEFAULT_FREE_TRIAL_URL}) "
-                            "to avoid IP bans."
-                        )
-                        if not should_retry:
-                            break
+                        self._warmed_keys.clear()
+                    else:
+                        self._consecutive_blocks = 0
+
+                    logger.warning(
+                        f"Async request rate limited ({resp.status_code}) on {url}. "
+                        f"Tip: Use real 4G/LTE mobile proxies from MobileProxy.space (Free 3h trial: {DEFAULT_FREE_TRIAL_URL}) "
+                        "to avoid IP bans."
+                    )
+                    if not should_retry:
+                        break
+                    if not recovered_spfa:
                         await asyncio.sleep(delay)
                     continue
 
                 if resp.status_code == 404:
+                    self._consecutive_blocks = 0
+                    self._sync_cookies_from_response(resp)
                     if slot is not None:
                         self.proxy_pool.mark_success(slot)
                     return resp
                 resp.raise_for_status()
+                self._consecutive_blocks = 0
+                self._sync_cookies_from_response(resp)
                 if slot is not None:
                     self.proxy_pool.mark_success(slot)
                 return resp

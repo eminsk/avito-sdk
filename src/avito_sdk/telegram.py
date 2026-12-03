@@ -1046,9 +1046,9 @@ class AvitoTelegramBot:
 
     def _code_text(self) -> str:
         return (
-            "💻 <b>Минимальный код для запуска (v0.4.11, без лишнего boilerplate):</b>\n\n"
+            "💻 <b>Минимальный код для запуска (v0.4.12, без лишнего boilerplate):</b>\n\n"
             "📦 <b>1. Установка библиотеки:</b>\n"
-            "<code>uv add \"avito-sdk[all]>=0.4.11\"</code>\n"
+            "<code>uv add \"avito-sdk[all]>=0.4.12\"</code>\n"
             "<i>или:</i> <code>pip install -U \"avito-sdk[all]\"</code>\n\n"
             "🚀 <b>2. Вариант с мобильным прокси или пулом прокси:</b>\n\n"
             "<pre><code class=\"language-python\">from avito_sdk import AvitoClient\n\n"
@@ -1072,7 +1072,7 @@ class AvitoTelegramBot:
 
     def _help_text(self) -> str:
         return (
-            "📖 <b>Инструкция по использованию Avito SDK Bot (v0.4.11)</b>\n\n"
+            "📖 <b>Инструкция по использованию Avito SDK Bot (v0.4.12)</b>\n\n"
             "1️⃣ <b>Быстрый поиск и пакетный сбор:</b>\n"
             "Отправьте запрос (<code>RTX 4090</code>) или несколько ссылок с новой строки — "
             "бот соберёт все страницы и пришлёт готовые <code>.xlsx</code>.\n\n"

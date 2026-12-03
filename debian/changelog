@@ -1,3 +1,21 @@
+python-avito-sdk (0.4.12-1) unstable; urgency=medium
+
+  * Fix SPFA repeated billing bug: persist last_purchase_at, status_history,
+    unblock_attempts, and blocked_until_wall across restarts, enforce
+    purchase_cooldown, pass "mobile": true to /cookies/mobile/, and sync
+    refreshed non-challenge telemetry cookies via update_from_response().
+  * Wire SPFA handle_block() recovery cleanly into SyncHttpTransport,
+    AsyncHttpTransport, AvitoClient.__init__ / from_config(), GUI _check_proxy(),
+    and GUI _monitoring_loop() (removing dead empty-items branch after 403/429 raise).
+  * Fix Chrome-vs-Safari TLS fingerprint mismatch when SPFA omits impersonate,
+    preserve www.avito.ru for desktop UAs, add automatic benign /favicon.ico
+    session warmup for real sessions, and prevent hammering static IPs after
+    2 consecutive WAF blocks (early cycle abort + 60s..300s backoff).
+  * Support Avito Beduin v2 elementData.itemSnippet, search.screenFeed, and
+    gallery.items extraction without letting empty inner stubs overwrite price/gallery.
+
+ -- eminsk <eminsk@users.noreply.github.com>  Thu, 03 Dec 2026 21:25:00 +0000
+
 python-avito-sdk (0.4.11-1) unstable; urgency=medium
 
   * Two-stage sniping engine (title/description split blacklists, whole_words, =exact word, seller_blacklist, max_age_minutes, sort_by="date" / s=104).

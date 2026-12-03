@@ -138,10 +138,13 @@ def extract_cookies_bundle(
 class ExternalApiCookiesProvider:
     """
     External API cookie provider (SPFA).
-    Purchases and unblocks mobile session cookies & TLS fingerprints via https://spfa.pro/api.
+    Purchases and unblocks mobile session cookies & TLS fingerprints via https://spfa.pro/api
+    with persistent purchase_cooldown throttling and status-history unblock recovery.
     """
 
     API_URL = "https://spfa.pro/api"
+    MAX_STATUS_HISTORY = 20
+    UNBLOCK_TIMEOUT = 300.0
 
     def __init__(
         self,
@@ -155,13 +158,16 @@ class ExternalApiCookiesProvider:
         self.api_key = api_key
         self.raw_proxy = proxy
         self.proxy = normalize_spfa_proxy(proxy)
-        self.purchase_cooldown = purchase_cooldown
+        self.purchase_cooldown = max(60, int(purchase_cooldown or 600))
         self.storage_path = Path(storage_path)
         self.last_id: Optional[str] = None
         self.last_cookies: Optional[Dict[str, str]] = None
         self.user_agent: Optional[str] = None
         self.fingerprint: Optional[Dict[str, Any]] = None
         self.last_saved_at: Optional[float] = None
+        self.last_purchase_at: Optional[float] = None
+        self.unblock_started_at: Optional[float] = None
+        self.status_history: list[int] = []
         self._unblock_attempts: int = 0
         self._ttl_seconds: float = 12 * 3600
         self._blocked_until: float = 0.0
@@ -174,6 +180,15 @@ class ExternalApiCookiesProvider:
 
         return max(0.0, self._blocked_until - time.monotonic())
 
+    def purchase_cooldown_remaining(self) -> float:
+        """Seconds remaining before another paid cookie purchase is permitted."""
+        import time
+
+        if not self.last_purchase_at:
+            return 0.0
+        elapsed = time.time() - float(self.last_purchase_at)
+        return max(0.0, float(self.purchase_cooldown) - elapsed)
+
     @property
     def is_in_cooldown(self) -> bool:
         """True when SPFA recently returned 401/403/429 and should not be hammered again yet."""
@@ -184,6 +199,56 @@ class ExternalApiCookiesProvider:
 
         self._last_error = error_msg
         self._blocked_until = max(self._blocked_until, time.monotonic() + max(1.0, float(seconds)))
+        if self.storage_path:
+            self._save_to_disk(self.last_saved_at or time.time())
+
+    def update_from_response(self, response: Any) -> None:
+        """Record HTTP response status and persist refreshed non-challenge cookies."""
+        import time
+
+        if response is None:
+            return
+        code = getattr(response, "status_code", None)
+        if code is None:
+            return
+        code = int(code)
+        last_code = self.status_history[-1] if self.status_history else None
+        self.status_history.append(code)
+        if len(self.status_history) > self.MAX_STATUS_HISTORY:
+            self.status_history = self.status_history[-self.MAX_STATUS_HISTORY :]
+
+        updated_cookies = False
+        raw_cookies = getattr(response, "cookies", None)
+        if raw_cookies:
+            try:
+                resp_dict = dict(raw_cookies)
+            except Exception:
+                resp_dict = {}
+            for k, v in resp_dict.items():
+                if k in ("_avisc", "pow_challenge") or not k or v is None:
+                    continue
+                if self.last_cookies is None:
+                    self.last_cookies = {}
+                if self.last_cookies.get(str(k)) != str(v):
+                    self.last_cookies[str(k)] = str(v)
+                    updated_cookies = True
+
+        if updated_cookies or code != last_code or code in (403, 429, 439) or last_code is None:
+            self._save_to_disk(time.time())
+
+    update = update_from_response
+
+    @staticmethod
+    def _extract_ua_from_fingerprint(fingerprint: Any) -> Optional[str]:
+        if not isinstance(fingerprint, dict):
+            return None
+        fp_headers = fingerprint.get("headers")
+        if not isinstance(fp_headers, dict):
+            return None
+        for hk, hv in fp_headers.items():
+            if str(hk).lower() == "user-agent" and hv:
+                return str(hv)
+        return None
 
     def _apply_results(self, data: Dict[str, Any], saved_at: Optional[float] = None) -> None:
         if data.get("id") is not None:
@@ -194,11 +259,12 @@ class ExternalApiCookiesProvider:
             self.fingerprint = data["fingerprint"]
         elif self.fingerprint is None:
             self.fingerprint = {}
-        fp_headers = self.fingerprint.get("headers", {}) if isinstance(self.fingerprint, dict) else {}
         if data.get("user_agent"):
             self.user_agent = str(data["user_agent"])
-        elif isinstance(fp_headers, dict) and fp_headers.get("user-agent"):
-            self.user_agent = str(fp_headers["user-agent"])
+        else:
+            fp_ua = self._extract_ua_from_fingerprint(self.fingerprint)
+            if fp_ua:
+                self.user_agent = fp_ua
         if saved_at is not None:
             self._save_to_disk(saved_at)
 
@@ -207,7 +273,7 @@ class ExternalApiCookiesProvider:
             return self.last_cookies, self.user_agent
         return self.purchase_new_cookies()
 
-    def purchase_new_cookies(self) -> Tuple[Dict[str, str], Optional[str]]:
+    def purchase_new_cookies(self, force: bool = False) -> Tuple[Dict[str, str], Optional[str]]:
         import time
         import requests
 
@@ -215,7 +281,18 @@ class ExternalApiCookiesProvider:
         if rem > 0:
             raise RuntimeError(f"{self._last_error or 'SPFA cooldown active'} (cooldown {int(rem)}s)")
 
+        if not force:
+            purchase_rem = self.purchase_cooldown_remaining()
+            if purchase_rem > 0 and self.last_cookies:
+                logger.info(
+                    "SPFA purchase_cooldown active (%ds left); reusing existing cookies id=%s.",
+                    int(purchase_rem),
+                    self.last_id,
+                )
+                return self.last_cookies, self.user_agent
+
         self._unblock_attempts = 0
+        self.unblock_started_at = None
 
         def _extract_error(response: Any) -> str:
             try:
@@ -229,7 +306,7 @@ class ExternalApiCookiesProvider:
         if self.proxy:
             resp = requests.post(
                 f"{self.API_URL}/cookies/mobile/",
-                json={"api_key": self.api_key, "proxy": self.proxy},
+                json={"api_key": self.api_key, "mobile": True, "proxy": self.proxy},
                 timeout=120,
             )
         else:
@@ -262,11 +339,14 @@ class ExternalApiCookiesProvider:
             self._enter_cooldown(60.0, err_msg)
             raise RuntimeError(err_msg)
         data = payload.get("results", {}) or {}
+        now = time.time()
         self.last_cookies = {}
         self.fingerprint = {}
         self._blocked_until = 0.0
         self._last_error = None
-        self._apply_results(data, saved_at=time.time())
+        self.last_purchase_at = now
+        self.status_history.clear()
+        self._apply_results(data, saved_at=now)
         return self.last_cookies or {}, self.user_agent
 
     def unblock_or_refresh(self) -> Tuple[Dict[str, str], Optional[str]]:
@@ -277,8 +357,27 @@ class ExternalApiCookiesProvider:
         if rem > 0:
             raise RuntimeError(f"{self._last_error or 'SPFA cooldown active'} (cooldown {int(rem)}s)")
 
-        if not self.last_id or self._unblock_attempts >= 2:
+        if not self.last_id:
             return self.purchase_new_cookies()
+
+        # Respect purchase_cooldown before buying replacement cookies, matching parser_avito safeguards
+        if (
+            self.purchase_cooldown_remaining() <= 0
+            and (
+                self._unblock_attempts >= 2
+                or (
+                    len(self.status_history) >= self.MAX_STATUS_HISTORY
+                    and all(c in (403, 429, 439) for c in self.status_history[-self.MAX_STATUS_HISTORY :])
+                )
+            )
+        ):
+            return self.purchase_new_cookies()
+
+        now = time.time()
+        if self.unblock_started_at and (now - self.unblock_started_at) < self.UNBLOCK_TIMEOUT and self._unblock_attempts >= 2:
+            logger.info("SPFA unblock already in progress (id=%s); waiting briefly instead of re-buying.", self.last_id)
+            time.sleep(5.0)
+            return self.last_cookies or {}, self.user_agent
 
         req_json: Dict[str, Any] = {"id": self.last_id, "api_key": self.api_key}
         if self.proxy:
@@ -292,6 +391,7 @@ class ExternalApiCookiesProvider:
             )
             if res.status_code in (200, 202, 409):
                 self._unblock_attempts += 1
+                self.unblock_started_at = self.unblock_started_at or now
                 try:
                     payload = res.json()
                 except Exception:
@@ -301,8 +401,6 @@ class ExternalApiCookiesProvider:
                 if has_new_cookies:
                     self._apply_results(results, saved_at=time.time())
 
-                # Per SPFA docs: 202 means queued asynchronously and returns current cached cookies,
-                # so wait before retrying Avito; only 200 with fresh results skips waiting.
                 if res.status_code == 409:
                     time.sleep(8.0)
                 elif res.status_code == 202:
@@ -310,9 +408,25 @@ class ExternalApiCookiesProvider:
                 elif not has_new_cookies:
                     time.sleep(3.0)
                 return self.last_cookies or {}, self.user_agent
+            if res.status_code in (401, 403):
+                err_msg = f"SPFA unblock HTTP {res.status_code}"
+                self._enter_cooldown(max(60.0, float(self.purchase_cooldown or 600)), err_msg)
+                raise RuntimeError(err_msg)
+            if res.status_code in (404, 410):
+                self.last_id = None
+                self.last_cookies = None
+                self.unblock_started_at = None
+                return self.purchase_new_cookies(force=True)
+        except RuntimeError:
+            raise
         except Exception as exc:
-            logger.warning(f"SPFA unblock request failed ({exc}); purchasing new cookies...")
+            logger.warning(f"SPFA unblock request failed ({exc}); checking cooldown...")
+
+        if self.purchase_cooldown_remaining() > 0 and self.last_cookies:
+            return self.last_cookies, self.user_agent
         return self.purchase_new_cookies()
+
+    handle_block = unblock_or_refresh
 
     def apply_to_transport(self, transport: Any) -> None:
         """Push current SPFA cookies, user-agent, and fingerprint onto an HTTP transport."""
@@ -327,8 +441,12 @@ class ExternalApiCookiesProvider:
 
     def _save_to_disk(self, saved_at: float) -> None:
         import json
+        import time
 
         self.last_saved_at = saved_at
+        blocked_wall = None
+        if self._blocked_until > time.monotonic():
+            blocked_wall = time.time() + (self._blocked_until - time.monotonic())
         try:
             self.storage_path.parent.mkdir(parents=True, exist_ok=True)
             self.storage_path.write_text(
@@ -340,6 +458,11 @@ class ExternalApiCookiesProvider:
                         "user_agent": self.user_agent,
                         "fingerprint": self.fingerprint,
                         "saved_at": saved_at,
+                        "last_purchase_at": self.last_purchase_at,
+                        "unblock_attempts": self._unblock_attempts,
+                        "status_history": self.status_history[-self.MAX_STATUS_HISTORY :],
+                        "blocked_until_wall": blocked_wall,
+                        "last_error": self._last_error,
                     },
                     ensure_ascii=False,
                     indent=2,
@@ -367,15 +490,26 @@ class ExternalApiCookiesProvider:
                     self.proxy,
                 )
                 return
+            saved_purchase = data.get("last_purchase_at")
+            if isinstance(saved_purchase, (int, float)):
+                self.last_purchase_at = float(saved_purchase)
+            blocked_wall = data.get("blocked_until_wall")
+            if isinstance(blocked_wall, (int, float)) and blocked_wall > time.time():
+                self._blocked_until = time.monotonic() + (float(blocked_wall) - time.time())
+                self._last_error = data.get("last_error")
+
             saved_at = data.get("saved_at")
             if isinstance(saved_at, (int, float)) and (time.time() - float(saved_at)) > self._ttl_seconds:
                 logger.info("SPFA cached cookies exceeded 12h lifetime; ignoring expired cache.")
                 return
             self.last_id = data.get("id")
             self.last_cookies = data.get("cookies")
-            self.user_agent = data.get("user_agent")
             self.fingerprint = data.get("fingerprint")
+            self.user_agent = data.get("user_agent") or self._extract_ua_from_fingerprint(self.fingerprint)
             self.last_saved_at = saved_at
+            self._unblock_attempts = int(data.get("unblock_attempts") or 0)
+            if isinstance(data.get("status_history"), list):
+                self.status_history = [int(c) for c in data["status_history"][-self.MAX_STATUS_HISTORY :]]
         except Exception:
             pass
 

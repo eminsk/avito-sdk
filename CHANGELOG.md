@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.4.12] - 2026-12-03
+
+### Fixed
+- **SPFA Billing Protection & Persistent Recovery (`cookies.py`, `client.py`, `gui/app.py`)**:
+  - Persisted `last_purchase_at`, `unblock_attempts`, `status_history`, and `blocked_until_wall` inside `storage/cookies_external.json`, preventing repeated `-3.00 ₽` SPFA charges on restarts or within `purchase_cooldown` (`600s` default).
+  - Sent `"mobile": True` on `/api/cookies/mobile/`, extracted `User-Agent` case-insensitively from fingerprint headers, added `purchase_cooldown_remaining()` and `update_from_response()` / `update()` to track HTTP `403`/`429`/`439` history and store refreshed non-challenge telemetry cookies (`u`, `v`, `h_u`, `srv_id`).
+  - Wired `cookies_provider` into `AvitoClient.__init__`, `AvitoClient.from_config()` (`cookies_api_key`, `purchase_cooldown`, `block_threshold`), GUI `_check_proxy()`, GUI `_monitoring_loop()`, `SyncHttpTransport`, and `AsyncHttpTransport` (replacing the dead `if not raw_items` recovery branch in GUI monitoring).
+- **TLS/UA Alignment, Session Warmup & Static-Proxy WAF Backoff (`http.py`, `client.py`, `gui/app.py`)**:
+  - Automatically aligned `impersonate` (`"chrome"` vs Safari iOS) when SPFA returns a desktop/Android `User-Agent` without an explicit `"impersonate"` key, and kept `www.avito.ru` only for desktop UAs while rewriting mobile UAs cleanly to `m.avito.ru`.
+  - Added benign once-per-session `/favicon.ico` cookie warmup for real transport sessions (acquiring `u`, `v`, `h_u`, `srv_id`) and dropped transient `_avisc` / `pow_challenge` cookies before retries.
+  - Added static-IP WAF storm protection in both `AvitoClient.monitor()` and GUI `_monitoring_loop()`: aborts the remaining URLs in the current cycle after 2 consecutive `403`/`429`/`439` blocks and applies exponential cooldown backoff (`60s` → `120s` → `240s` → `300s`).
+- **Avito Beduin v2 Search Extraction (`extractors.py`)**:
+  - Unwrapped `elementData.itemSnippet` entries inside `search.screenFeed.items`, added `search.screenFeed` to `_score_embedded_candidate()` and `extract_catalog_items()`, supported `gallery.items`, and prevented empty `{}`/`[]` stubs in `itemSnippet.item` from overwriting populated `price`/`gallery` objects.
+
 ## [0.4.11] - 2026-12-03
 
 ### Added
