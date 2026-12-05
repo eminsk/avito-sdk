@@ -100,6 +100,7 @@ class TelegramNotifier:
         description_limit: int = 380,
         max_photos: int = 1,
         max_retries: int = 3,
+        show_emojis: bool = True,
     ):
         self.bot_token = bot_token
         if isinstance(chat_id, int):
@@ -116,6 +117,7 @@ class TelegramNotifier:
         self.description_limit = max(0, int(description_limit))
         self.max_photos = max(1, min(10, int(max_photos)))
         self.max_retries = max_retries
+        self.show_emojis = bool(show_emojis)
 
     @staticmethod
     def _clean_description(raw_desc: Optional[str]) -> str:
@@ -157,21 +159,26 @@ class TelegramNotifier:
         seller = escape_markdown_v2(str(seller_display)) if seller_display else ""
         short_url = item.url or f"https://www.avito.ru/{item.id}"
 
+        use_emoji = bool(getattr(self, "show_emojis", True))
         head_parts: List[str] = []
 
         if item.old_price is not None and item.old_price != price_val:
             old_formatted = f"{item.old_price:,}".replace(",", " ") + " ₽"
-            arrow = "📉" if price_val < item.old_price else "📈"
-            price_change_text = escape_markdown_v2(f"{arrow} {old_formatted} ➔ {price_str}")
+            if use_emoji:
+                arrow = "📉" if price_val < item.old_price else "📈"
+                raw_change = f"{arrow} {old_formatted} ➔ {price_str}"
+            else:
+                raw_change = f"{old_formatted} ➔ {price_str}"
+            price_change_text = escape_markdown_v2(raw_change)
             part = f"*{price_change_text}*"
         else:
             part = f"*{escape_markdown_v2(price_str)}*"
 
         badges: List[str] = []
         if getattr(item, "is_promotion", False):
-            badges.append("🢁")
+            badges.append("🢁" if use_emoji else "Продвинуто")
         if getattr(item, "is_reserved", False):
-            badges.append("📌 Бронь")
+            badges.append("📌 Бронь" if use_emoji else "Бронь")
         if badges:
             part += " " + escape_markdown_v2(" · ".join(badges))
         head_parts.append(part)
@@ -182,14 +189,15 @@ class TelegramNotifier:
         meta_lines: List[str] = []
         loc_display = item.address or item.location_name
         if loc_display:
-            meta_lines.append(f"📍 {escape_markdown_v2(str(loc_display))}")
+            loc_escaped = escape_markdown_v2(str(loc_display))
+            meta_lines.append(f"📍 {loc_escaped}" if use_emoji else loc_escaped)
 
         age_str = format_published_age(getattr(item, "published_at", None))
         time_views_parts: List[str] = []
         if age_str:
-            time_views_parts.append(f"🕒 {age_str}")
+            time_views_parts.append(f"🕒 {age_str}" if use_emoji else age_str)
         if item.total_views is not None:
-            view_str = f"👁 {item.total_views}"
+            view_str = f"👁 {item.total_views}" if use_emoji else f"Просмотры: {item.total_views}"
             if item.today_views is not None:
                 view_str += f" (сегодня: {item.today_views})"
             time_views_parts.append(view_str)
@@ -200,24 +208,28 @@ class TelegramNotifier:
         if seller:
             seller_parts.append(f"Продавец: {seller}")
         if getattr(item, "phone", None):
-            seller_parts.append(f"📞 {escape_markdown_v2(str(item.phone))}")
+            phone_escaped = escape_markdown_v2(str(item.phone))
+            seller_parts.append(f"📞 {phone_escaped}" if use_emoji else f"Тел\\.: {phone_escaped}")
         if seller_parts:
             meta_lines.append("  •  ".join(seller_parts))
 
         params_line = ""
         if self.include_params and item.params:
             params_preview = "; ".join(f"{k}: {v}" for k, v in list(item.params.items())[:8])
-            params_line = f"📋 {escape_markdown_v2(params_preview)}"
+            params_escaped = escape_markdown_v2(params_preview)
+            params_line = f"📋 {params_escaped}" if use_emoji else params_escaped
 
-        link_line = f"🔗 {escape_markdown_v2(short_url)}"
+        url_escaped = escape_markdown_v2(short_url)
+        link_line = f"🔗 {url_escaped}" if use_emoji else url_escaped
         clean_desc = self._clean_description(item.description) if self.include_description else ""
+        desc_prefix = "📝 " if use_emoji else ""
 
         def _assemble(desc_text: str, include_params_flag: bool = True) -> str:
             lines = list(head_parts) + list(meta_lines)
             if include_params_flag and params_line:
                 lines.append(params_line)
             if desc_text:
-                lines.append(f"📝 {escape_markdown_v2(desc_text)}")
+                lines.append(f"{desc_prefix}{escape_markdown_v2(desc_text)}")
             lines.append(link_line)
             return "\n".join(lines)
 
@@ -228,7 +240,7 @@ class TelegramNotifier:
 
         # Step back description budget cleanly while keeping title, metadata, params, and URL intact.
         base_without_desc = _assemble("", include_params_flag=True)
-        overhead = self._visible_mdv2_length(base_without_desc) + 4  # "\n📝 "
+        overhead = self._visible_mdv2_length(base_without_desc) + (4 if use_emoji else 1)  # "\n" + prefix
         remaining = max_caption_len - overhead
         if clean_desc and remaining >= 30:
             candidate = _assemble(self._truncate_text(clean_desc, remaining), include_params_flag=True)
@@ -1046,9 +1058,9 @@ class AvitoTelegramBot:
 
     def _code_text(self) -> str:
         return (
-            "💻 <b>Минимальный код для запуска (v0.4.12, без лишнего boilerplate):</b>\n\n"
+            "💻 <b>Минимальный код для запуска (v0.4.13, без лишнего boilerplate):</b>\n\n"
             "📦 <b>1. Установка библиотеки:</b>\n"
-            "<code>uv add \"avito-sdk[all]>=0.4.12\"</code>\n"
+            "<code>uv add \"avito-sdk[all]>=0.4.13\"</code>\n"
             "<i>или:</i> <code>pip install -U \"avito-sdk[all]\"</code>\n\n"
             "🚀 <b>2. Вариант с мобильным прокси или пулом прокси:</b>\n\n"
             "<pre><code class=\"language-python\">from avito_sdk import AvitoClient\n\n"
@@ -1072,7 +1084,7 @@ class AvitoTelegramBot:
 
     def _help_text(self) -> str:
         return (
-            "📖 <b>Инструкция по использованию Avito SDK Bot (v0.4.12)</b>\n\n"
+            "📖 <b>Инструкция по использованию Avito SDK Bot (v0.4.13)</b>\n\n"
             "1️⃣ <b>Быстрый поиск и пакетный сбор:</b>\n"
             "Отправьте запрос (<code>RTX 4090</code>) или несколько ссылок с новой строки — "
             "бот соберёт все страницы и пришлёт готовые <code>.xlsx</code>.\n\n"

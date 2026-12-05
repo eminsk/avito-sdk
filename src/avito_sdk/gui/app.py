@@ -189,6 +189,9 @@ class GUIConfig:
         self.tg_notify: bool = True
         self.tg_only_text: bool = False
         self.tg_max_photos: int = 1
+        self.tg_include_params: bool = True
+        self.tg_include_description: bool = True
+        self.tg_show_emojis: bool = True
         self.only_new: bool = True
         self.persist_seen: bool = True
         self.enrich_details: bool = True
@@ -899,10 +902,30 @@ class AvitoGUIApp:
         )
         self.ent_tg_proxy.pack(anchor="w", padx=20, pady=(0, 14))
 
+        tg_opts = ctk.CTkFrame(card, fg_color="transparent")
+        tg_opts.pack(fill="x", padx=20, pady=(0, 10))
+        tg_opts.grid_columnconfigure(0, weight=1)
+        tg_opts.grid_columnconfigure(1, weight=1)
+
         self.chk_tg_text_only = ctk.CTkCheckBox(
-            card, text="Присылать только текст без изображений", onvalue=True, offvalue=False
+            tg_opts, text="Присылать только текст без изображений", onvalue=True, offvalue=False
         )
-        self.chk_tg_text_only.pack(anchor="w", padx=20, pady=(0, 10))
+        self.chk_tg_text_only.grid(row=0, column=0, sticky="w", pady=(0, 6))
+
+        self.chk_tg_show_emojis = ctk.CTkCheckBox(
+            tg_opts, text="Показывать эмодзи в карточках (📍 📝 📌 📋 и др.)", onvalue=True, offvalue=False
+        )
+        self.chk_tg_show_emojis.grid(row=0, column=1, sticky="w", padx=(16, 0), pady=(0, 6))
+
+        self.chk_tg_include_params = ctk.CTkCheckBox(
+            tg_opts, text="Показывать характеристики товара", onvalue=True, offvalue=False
+        )
+        self.chk_tg_include_params.grid(row=1, column=0, sticky="w")
+
+        self.chk_tg_include_desc = ctk.CTkCheckBox(
+            tg_opts, text="Показывать текст описания", onvalue=True, offvalue=False
+        )
+        self.chk_tg_include_desc.grid(row=1, column=1, sticky="w", padx=(16, 0))
 
         photo_row = ctk.CTkFrame(card, fg_color="transparent")
         photo_row.pack(fill="x", padx=20, pady=(0, 14))
@@ -1041,10 +1064,13 @@ class AvitoGUIApp:
         else:
             self.chk_tg_notify.deselect()
 
-        if self.config.tg_only_text:
-            self.chk_tg_text_only.select()
-        else:
-            self.chk_tg_text_only.deselect()
+        for attr, widget, default in (
+            ("tg_only_text", self.chk_tg_text_only, False),
+            ("tg_show_emojis", self.chk_tg_show_emojis, True),
+            ("tg_include_params", self.chk_tg_include_params, True),
+            ("tg_include_description", self.chk_tg_include_desc, True),
+        ):
+            widget.select() if getattr(self.config, attr, default) else widget.deselect()
 
     def _save_ui_to_config(self) -> None:
         raw_urls = self.txt_urls.get("1.0", "end").strip().splitlines()
@@ -1081,6 +1107,9 @@ class AvitoGUIApp:
         self.config.track_price_drops = bool(self.chk_price_drops.get())
         self.config.tg_notify = bool(self.chk_tg_notify.get())
         self.config.tg_only_text = bool(self.chk_tg_text_only.get())
+        self.config.tg_show_emojis = bool(self.chk_tg_show_emojis.get())
+        self.config.tg_include_params = bool(self.chk_tg_include_params.get())
+        self.config.tg_include_description = bool(self.chk_tg_include_desc.get())
 
         self.config.save()
 
@@ -1143,6 +1172,10 @@ class AvitoGUIApp:
         self.log("🧹 История просмотренных объявлений и кэш цен сброшены.")
 
     def _add_item_card(self, item: Item) -> None:
+        use_emoji = bool(getattr(self.config, "tg_show_emojis", True))
+        show_params = bool(getattr(self.config, "tg_include_params", True))
+        show_desc = bool(getattr(self.config, "tg_include_description", True))
+
         card = ctk.CTkFrame(self.feed_scroll, fg_color="#1e293b", corner_radius=8)
         card.pack(fill="x", padx=4, pady=4)
 
@@ -1150,14 +1183,14 @@ class AvitoGUIApp:
         row_top.pack(fill="x", padx=10, pady=(6, 2))
 
         time_str = datetime.now().strftime("%H:%M:%S")
-        left_badges = [f"⏱️ {time_str}"]
+        left_badges = [f"⏱️ {time_str}" if use_emoji else time_str]
         age_str = format_published_age(getattr(item, "published_at", None))
         if age_str:
-            left_badges.append(f"🕒 {age_str}")
+            left_badges.append(f"🕒 {age_str}" if use_emoji else age_str)
         if getattr(item, "is_reserved", False):
-            left_badges.append("📌 Бронь")
+            left_badges.append("📌 Бронь" if use_emoji else "Бронь")
         if item.images:
-            left_badges.append(f"📷 {len(item.images)}")
+            left_badges.append(f"📷 {len(item.images)}" if use_emoji else f"Фото: {len(item.images)}")
         lbl_time = ctk.CTkLabel(
             row_top, text="  •  ".join(left_badges), font=ctk.CTkFont(size=11), text_color="#94a3b8"
         )
@@ -1166,10 +1199,11 @@ class AvitoGUIApp:
         price_text = f"{item.price:,} ₽".replace(",", " ") if item.price else "Цена не указана"
         if item.price_drop:
             drop_str = f"{item.price_drop:,} ₽".replace(",", " ")
-            price_text = f"{price_text} (📉 -{drop_str})"
+            drop_part = f"📉 -{drop_str}" if use_emoji else f"-{drop_str}"
+            price_text = f"{price_text} ({drop_part})"
         lbl_price = ctk.CTkLabel(
             row_top,
-            text=f"💰 {price_text}",
+            text=f"💰 {price_text}" if use_emoji else price_text,
             font=ctk.CTkFont(size=14, weight="bold"),
             text_color="#22c55e",
         )
@@ -1190,11 +1224,11 @@ class AvitoGUIApp:
         meta_parts = []
         location_text = item.address or item.location_name
         if location_text:
-            meta_parts.append(f"📍 {location_text}")
+            meta_parts.append(f"📍 {location_text}" if use_emoji else location_text)
         if item.seller_name:
-            meta_parts.append(f"👤 {item.seller_name}")
+            meta_parts.append(f"👤 {item.seller_name}" if use_emoji else item.seller_name)
         if item.total_views is not None:
-            view_lbl = f"👁 {item.total_views}"
+            view_lbl = f"👁 {item.total_views}" if use_emoji else f"Просмотры: {item.total_views}"
             if item.today_views is not None:
                 view_lbl += f" (+{item.today_views})"
             meta_parts.append(view_lbl)
@@ -1209,11 +1243,11 @@ class AvitoGUIApp:
             )
             lbl_meta.pack(anchor="w", padx=10, pady=(0, 2))
 
-        if item.params:
+        if show_params and item.params:
             params_text = "; ".join(f"{k}: {v}" for k, v in list(item.params.items())[:5])
             lbl_params = ctk.CTkLabel(
                 card,
-                text=f"📋 {params_text}",
+                text=f"📋 {params_text}" if use_emoji else params_text,
                 font=ctk.CTkFont(size=11),
                 text_color="#cbd5e1",
                 anchor="w",
@@ -1222,13 +1256,13 @@ class AvitoGUIApp:
             )
             lbl_params.pack(anchor="w", padx=10, pady=(0, 2))
 
-        if item.description:
+        if show_desc and item.description:
             desc_clean = " ".join(str(item.description).split())
             if len(desc_clean) > 220:
                 desc_clean = desc_clean[:217].rstrip() + "…"
             lbl_desc = ctk.CTkLabel(
                 card,
-                text=f"📝 {desc_clean}",
+                text=f"📝 {desc_clean}" if use_emoji else desc_clean,
                 font=ctk.CTkFont(size=11),
                 text_color="#94a3b8",
                 anchor="w",
@@ -1422,6 +1456,9 @@ class AvitoGUIApp:
         chat_id = self.ent_tg_chat_id.get().strip()
         tg_proxy = self.ent_tg_proxy.get().strip()
         only_text = bool(self.chk_tg_text_only.get())
+        show_emojis = bool(self.chk_tg_show_emojis.get())
+        include_params = bool(self.chk_tg_include_params.get())
+        include_description = bool(self.chk_tg_include_desc.get())
         max_photos = _tg_photo_count_from_label(self.combo_tg_photos.get())
 
         if not token or not chat_id:
@@ -1437,11 +1474,14 @@ class AvitoGUIApp:
                     chat_id=chat_id,
                     proxy=tg_proxy or None,
                     only_text=only_text,
+                    include_params=include_params,
+                    include_description=include_description,
                     max_photos=max_photos,
+                    show_emojis=show_emojis,
                 )
                 test_item = Item(
                     id=999999999,
-                    title="🔥 Тестовое уведомление от Avito SDK Pro",
+                    title=("🔥 " if show_emojis else "") + "Тестовое уведомление от Avito SDK Pro",
                     price=15000,
                     old_price=18500,
                     url="https://www.avito.ru",
@@ -1589,7 +1629,10 @@ class AvitoGUIApp:
                     chat_id=self.config.tg_chat_id,
                     proxy=self.config.tg_proxy or None,
                     only_text=self.config.tg_only_text,
+                    include_params=bool(getattr(self.config, "tg_include_params", True)),
+                    include_description=bool(getattr(self.config, "tg_include_description", True)),
                     max_photos=int(getattr(self.config, "tg_max_photos", 1) or 1),
+                    show_emojis=bool(getattr(self.config, "tg_show_emojis", True)),
                 )
 
             ads_filter = build_gui_ads_filter(self.config)

@@ -710,3 +710,130 @@ def test_mobile_freeform_location_relative_time_old_price_and_html_meta():
     assert loc == "Казань"
     assert addr == "Казань, Центр"
     assert pub is not None
+
+
+def test_telegram_and_vk_disable_emojis_and_config_wiring(monkeypatch, tmp_path):
+    from avito_sdk import VKNotifier
+
+    now = datetime.now(timezone.utc) - timedelta(minutes=7)
+    item = Item(
+        id=555777,
+        title="Увлажнитель Smartmi Pure",
+        price=12000,
+        old_price=14500,
+        url="https://www.avito.ru/moskva/smartmi_555777",
+        seller_name="Иван",
+        address="Москва, Арбат",
+        total_views=42,
+        today_views=7,
+        is_reserved=True,
+        is_promotion=True,
+        phone="79990001122",
+        published_at=now,
+        params={"Состояние": "Отличное"},
+        description="Подробное описание товара. " * 60,
+    )
+
+    clean_notifier = TelegramNotifier(
+        bot_token="123:TEST",
+        chat_id="555",
+        show_emojis=False,
+    )
+    rendered = clean_notifier.format_item(item, max_caption_len=980)
+    for icon in ("📍", "📝", "📌", "📋", "🕒", "👁", "📞", "🔗", "📉", "📈", "🢁"):
+        assert icon not in rendered
+    assert "Бронь" in rendered
+    assert "Продвинуто" in rendered
+    assert "Просмотры: 42" in rendered
+    assert "Москва, Арбат" in rendered
+    assert "Тел\\.: 79990001122" in rendered
+    assert "Состояние: Отличное" in rendered
+    assert "Подробное описание" in rendered
+    assert clean_notifier._visible_mdv2_length(rendered) <= 980
+
+    minimal_notifier = TelegramNotifier(
+        bot_token="123:TEST",
+        chat_id="555",
+        include_params=False,
+        include_description=False,
+        show_emojis=False,
+    )
+    minimal_text = minimal_notifier.format_item(item)
+    assert "Состояние: Отличное" not in minimal_text
+    assert "Подробное описание" not in minimal_text
+
+    vk_clean = VKNotifier(vk_token="vk_tok", user_id="123", show_emojis=False)
+    vk_text = vk_clean.format_item(item, show_emojis=False)
+    for icon in ("💰", "📉", "📈", "🔥", "📦", "👤", "📋", "🔗"):
+        assert icon not in vk_text
+    assert "Продвинуто" in vk_text
+    assert "Продавец: Иван" in vk_text
+
+    # GUIConfig persistence + JSON/TOML config loader -> AvitoClient.from_config parity
+    gui_path = tmp_path / "gui_config.json"
+    monkeypatch.setattr(GUIConfig, "CONFIG_PATH", gui_path)
+    gcfg = GUIConfig.load()
+    assert gcfg.tg_show_emojis is True
+    assert gcfg.tg_include_params is True
+    assert gcfg.tg_include_description is True
+    gcfg.tg_token = "123:TOK"
+    gcfg.tg_chat_id = "999"
+    gcfg.tg_show_emojis = False
+    gcfg.tg_include_params = False
+    gcfg.tg_include_description = False
+    gcfg.save()
+
+    reloaded_gui = GUIConfig.load()
+    assert reloaded_gui.tg_show_emojis is False
+    assert reloaded_gui.tg_include_params is False
+    assert reloaded_gui.tg_include_description is False
+
+    loaded_from_gui = load_avito_config(gui_path)
+    assert loaded_from_gui.tg_show_emojis is False
+    assert loaded_from_gui.tg_include_params is False
+    assert loaded_from_gui.tg_include_description is False
+
+    toml_path = tmp_path / "config.toml"
+    toml_path.write_text(
+        '[avito]\nurls = ["https://www.avito.ru/all?s=104"]\n'
+        'tg_token = "123:TOK"\ntg_chat_id = ["999"]\nvk_token = "vk"\nvk_user_id = ["1"]\n'
+        'tg_show_emojis = false\ntg_include_params = false\ntg_include_description = false\n',
+        encoding="utf-8",
+    )
+    client = AvitoClient.from_config(toml_path, tracker_db=tmp_path / "prices.db")
+    assert client.notifier is not None
+    assert client.notifier.show_emojis is False
+    assert client.notifier.include_params is False
+    assert client.notifier.include_description is False
+    assert client.vk_notifier is not None
+    assert client.vk_notifier.show_emojis is False
+    client.close()
+
+    # CLI flags override TOML true defaults cleanly
+    toml_true = tmp_path / "config_true.toml"
+    toml_true.write_text(
+        '[avito]\nurls = ["https://www.avito.ru/all?s=104"]\n'
+        'tg_token = "123:TOK"\ntg_chat_id = ["999"]\n',
+        encoding="utf-8",
+    )
+    captured = {}
+
+    class StubClient:
+        def __init__(self, **kw):
+            captured.update(kw)
+
+        def monitor(self, **kw):
+            return []
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("avito_sdk.cli.AvitoClient", StubClient)
+    rc = cli_main(
+        ["monitor", str(toml_true), "--tg-no-emojis", "--tg-no-params", "--tg-no-description", "--once"]
+    )
+    assert rc == 0
+    assert captured["tg_show_emojis"] is False
+    assert captured["tg_include_params"] is False
+    assert captured["tg_include_description"] is False
+

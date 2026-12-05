@@ -70,6 +70,7 @@ class AvitoConfig:
     tg_max_photos: int = 1
     tg_include_description: bool = True
     tg_include_params: bool = True
+    tg_show_emojis: bool = True
     retry_delay: int = 5
     timeout: int = 20
     block_threshold: int = 3
@@ -151,6 +152,9 @@ def _load_gui_json_config(raw_bytes: bytes) -> AvitoConfig:
         proxy_notifier=str(data.get("tg_proxy") or "").strip() or None,
         tg_only_text=bool(data.get("tg_only_text", False)),
         tg_max_photos=max(1, min(10, int(data.get("tg_max_photos", 1) or 1))),
+        tg_include_description=bool(data.get("tg_include_description", True)),
+        tg_include_params=bool(data.get("tg_include_params", True)),
+        tg_show_emojis=bool(data.get("tg_show_emojis", True)),
     )
 
 
@@ -196,6 +200,9 @@ tg_chat_id = []
 tg_proxy = ""
 tg_only_text = false
 tg_max_photos = 3      # 1 = одно фото, 2..4 = медиа-альбом
+tg_include_params = true
+tg_include_description = true
+tg_show_emojis = true  # false = чистые карточки без 📍 📝 📌 📋 🔗 и др.
 """
 
 
@@ -312,6 +319,7 @@ def load_avito_config(path: Union[str, Path] = "config.toml") -> AvitoConfig:
         tg_max_photos=max(1, min(10, int(avito_sec.get("tg_max_photos", 1)))),
         tg_include_description=bool(avito_sec.get("tg_include_description", True)),
         tg_include_params=bool(avito_sec.get("tg_include_params", True)),
+        tg_show_emojis=bool(avito_sec.get("tg_show_emojis", True)),
         retry_delay=int(avito_sec.get("retry_delay", 5)),
         timeout=int(avito_sec.get("timeout", 20)),
         block_threshold=int(avito_sec.get("block_threshold", 3)),

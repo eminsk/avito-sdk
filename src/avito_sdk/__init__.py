@@ -78,7 +78,7 @@ from avito_sdk.process_guard import (
     single_instance,
 )
 
-__version__ = "0.4.12"
+__version__ = "0.4.13"
 __author__ = "eminsk"
 
 __all__ = [

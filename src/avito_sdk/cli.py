@@ -65,6 +65,7 @@ def main(argv=None) -> int:
     search_p.add_argument("--tg-chat-id", default=None, help="Telegram channel (@channel or -100...) or chat ID")
     search_p.add_argument("--tg-proxy", default=None, help="Separate proxy for Telegram API requests (e.g. socks5://user:pass@host:port)")
     search_p.add_argument("--tg-photos", type=int, default=1, help="Max photos per Telegram alert (1=single photo, 2..4=media album)")
+    search_p.add_argument("--tg-no-emojis", action="store_true", help="Disable emoji icons (📍 📝 📌 etc.) in Telegram cards")
 
     # Bot controller command
     bot_p = subparsers.add_parser("bot", help="Start interactive Telegram Bot controller with live progress bar and Excel export")
@@ -127,6 +128,9 @@ def main(argv=None) -> int:
     mon_p.add_argument("--tg-proxy", default=None, help="Separate proxy ONLY for Telegram API")
     mon_p.add_argument("--tg-photos", type=int, default=None, help="Max photos per Telegram alert (1..4)")
     mon_p.add_argument("--tg-only-text", action="store_true", help="Send text-only Telegram alerts without photos")
+    mon_p.add_argument("--tg-no-emojis", action="store_true", help="Disable emoji icons (📍 📝 📌 etc.) in Telegram cards")
+    mon_p.add_argument("--tg-no-params", action="store_true", help="Omit item parameters from Telegram cards")
+    mon_p.add_argument("--tg-no-description", action="store_true", help="Omit description text from Telegram cards")
 
     # MCP server command
     mcp_p = subparsers.add_parser("mcp", help="Start Model Context Protocol (MCP) Server over stdio for Claude/Cursor/Windsurf")
@@ -204,6 +208,9 @@ def main(argv=None) -> int:
         tg_proxy = args.tg_proxy if args.tg_proxy is not None else cfg.proxy_notifier
         tg_photos = args.tg_photos if args.tg_photos is not None else cfg.tg_max_photos
         tg_only_text = bool(args.tg_only_text or cfg.tg_only_text)
+        tg_show_emojis = False if args.tg_no_emojis else cfg.tg_show_emojis
+        tg_include_description = False if args.tg_no_description else cfg.tg_include_description
+        tg_include_params = False if args.tg_no_params else cfg.tg_include_params
 
         proxy = args.proxy if args.proxy is not None else cfg.proxy_string
         proxies = args.proxies if args.proxies is not None else (cfg.proxies or None)
@@ -222,8 +229,9 @@ def main(argv=None) -> int:
             tg_proxy=tg_proxy,
             tg_only_text=tg_only_text,
             tg_max_photos=tg_photos,
-            tg_include_description=cfg.tg_include_description,
-            tg_include_params=cfg.tg_include_params,
+            tg_include_description=tg_include_description,
+            tg_include_params=tg_include_params,
+            tg_show_emojis=tg_show_emojis,
             impersonate=cfg.impersonate,
             timeout=cfg.timeout,
             max_retries=cfg.max_count_of_retry,
@@ -294,6 +302,7 @@ def main(argv=None) -> int:
             tg_chat_id=args.tg_chat_id,
             tg_proxy=args.tg_proxy,
             tg_max_photos=getattr(args, "tg_photos", 1),
+            tg_show_emojis=not bool(getattr(args, "tg_no_emojis", False)),
         )
         items = list(
             client.search(

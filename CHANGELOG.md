@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.13] - 2026-12-05
+
+### Added
+- **Configurable Card Formatting & Emoji Toggle (`telegram.py`, `vk.py`, `config.py`, `client.py`, `cli.py`, `gui/app.py`)**:
+  - Added `tg_show_emojis` / `show_emojis` (`--tg-no-emojis` in CLI, `tg_show_emojis = true/false` in `config.toml` and `gui_config.json`, plus Desktop GUI checkbox on the Telegram tab) allowing users to disable all decorative icons (`📍`, `📝`, `📌`, `📋`, `🕒`, `👁`, `📞`, `🔗`, `📉`, `📈`, `🢁`, `⏱️`, `📷`, `💰`, `👤`) across Telegram alerts, VK alerts, and GUI Live Feed cards.
+  - Added GUI checkboxes on the Telegram tab for `tg_include_params` («Показывать характеристики товара») and `tg_include_description` («Показывать текст описания»), wired through `_test_telegram`, `_monitoring_loop`, `_add_item_card`, `_load_gui_json_config()`, and CLI `--tg-no-params` / `--tg-no-description`.
+
 ## [0.4.12] - 2026-12-03
 
 ### Fixed

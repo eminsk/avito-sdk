@@ -1,3 +1,13 @@
+python-avito-sdk (0.4.13-1) unstable; urgency=medium
+
+  * Add toggleable emoji icons (tg_show_emojis / --tg-no-emojis / GUI checkbox)
+    in TelegramNotifier, VKNotifier, and Desktop GUI Live Feed cards so users
+    who prefer distraction-free plain text without 📍 📝 📌 📋 🔗 icons can disable them.
+  * Expose tg_include_params and tg_include_description toggles directly in
+    Desktop GUI Telegram settings, gui_config.json VPS import, and CLI monitor.
+
+ -- eminsk <eminsk@users.noreply.github.com>  Sat, 05 Dec 2026 08:55:00 +0000
+
 python-avito-sdk (0.4.12-1) unstable; urgency=medium
 
   * Fix SPFA repeated billing bug: persist last_purchase_at, status_history,

@@ -134,12 +134,19 @@ class AvitoClient:
                 include_params=bool(kwargs.get("tg_include_params", True)),
                 include_description=bool(kwargs.get("tg_include_description", True)),
                 max_photos=int(kwargs.get("tg_max_photos", 1)),
+                show_emojis=bool(kwargs.get("tg_show_emojis", True)),
             )
         else:
             self.notifier = None
 
         self.vk_notifier: Optional[VKNotifier] = (
-            VKNotifier(vk_token=vk_token, user_id=vk_user_id) if (vk_token and vk_user_id) else None
+            VKNotifier(
+                vk_token=vk_token,
+                user_id=vk_user_id,
+                show_emojis=bool(kwargs.get("tg_show_emojis", True)),
+            )
+            if (vk_token and vk_user_id)
+            else None
         )
         if not any(isinstance(h, logging.FileHandler) for h in logger.handlers):
             try:
@@ -244,6 +251,7 @@ class AvitoClient:
             tg_include_params=cfg.tg_include_params,
             tg_include_description=cfg.tg_include_description,
             tg_max_photos=cfg.tg_max_photos,
+            tg_show_emojis=cfg.tg_show_emojis,
             vk_token=cfg.vk_token,
             vk_user_id=cfg.vk_user_id if cfg.vk_user_id else None,
         )

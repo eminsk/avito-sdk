@@ -26,6 +26,7 @@ class VKNotifier:
         vk_token: str,
         user_id: Union[str, int, Sequence[Union[str, int]]],
         max_retries: int = 3,
+        show_emojis: bool = True,
     ):
         self.vk_token = vk_token
         if isinstance(user_id, (str, int)):
@@ -33,10 +34,11 @@ class VKNotifier:
         else:
             self.user_ids = [str(uid) for uid in user_id if str(uid).strip()]
         self.max_retries = max_retries
+        self.show_emojis = bool(show_emojis)
 
     @staticmethod
-    def format_item(item: Item) -> str:
-        """Format an Item into a clean VK message (with price change arrows and parameters)."""
+    def format_item(item: Item, show_emojis: bool = True) -> str:
+        """Format an Item into a clean VK message (with optional emoji prefixes)."""
         price_val = item.price or 0
         price_str = f"{price_val:,}".replace(",", " ") + " ₽"
         title = (item.title or f"Объявление #{item.id}").replace("\xa0", " ")
@@ -46,24 +48,27 @@ class VKNotifier:
         parts: List[str] = []
         if item.old_price is not None and item.old_price != price_val:
             old_formatted = f"{item.old_price:,}".replace(",", " ") + " ₽"
-            arrow = "📉" if price_val < item.old_price else "📈"
-            price_part = f"{arrow} {old_formatted} ➔ {price_str}"
+            if show_emojis:
+                arrow = "📉" if price_val < item.old_price else "📈"
+                price_part = f"{arrow} {old_formatted} ➔ {price_str}"
+            else:
+                price_part = f"{old_formatted} ➔ {price_str}"
             if getattr(item, "is_promotion", False):
-                price_part += " 🔥"
+                price_part += " 🔥" if show_emojis else " [Продвинуто]"
             parts.append(price_part)
         else:
-            price_part = f"💰 {price_str}"
+            price_part = f"💰 {price_str}" if show_emojis else price_str
             if getattr(item, "is_promotion", False):
-                price_part += " 🔥"
+                price_part += " 🔥" if show_emojis else " [Продвинуто]"
             parts.append(price_part)
 
-        parts.append(f"📦 {title}")
+        parts.append(f"📦 {title}" if show_emojis else title)
         if seller_display:
-            parts.append(f"👤 Продавец: {seller_display}")
+            parts.append(f"👤 Продавец: {seller_display}" if show_emojis else f"Продавец: {seller_display}")
         if item.params:
             params_preview = "; ".join(f"{k}: {v}" for k, v in list(item.params.items())[:6])
-            parts.append(f"📋 {params_preview}")
-        parts.append(f"🔗 {short_url}")
+            parts.append(f"📋 {params_preview}" if show_emojis else params_preview)
+        parts.append(f"🔗 {short_url}" if show_emojis else short_url)
         return "\n".join(parts)
 
     def _upload_photo(self, photo_url: str) -> Optional[str]:
@@ -133,7 +138,7 @@ class VKNotifier:
             if message:
                 self.send_message(message)
             return
-        text = self.format_item(item)
+        text = self.format_item(item, show_emojis=self.show_emojis)
         first_image = item.images[0] if item.images else None
         attachment = self._upload_photo(first_image) if first_image else None
         self.send_message(text, attachment=attachment)
