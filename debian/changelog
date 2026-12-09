@@ -1,3 +1,13 @@
+python-avito-sdk (0.4.14-1) unstable; urgency=medium
+
+  * Replace separate Start/Stop monitoring buttons in Desktop GUI with a
+    unified interchangeable Launch/Pause/Resume toggle control, plus a global
+    always-visible top-bar toggle accessible from every tab without switching back.
+  * Isolate per-run worker stop events so rapid Pause/Resume cycles cannot
+    leave stale background worker threads running.
+
+ -- eminsk <eminsk@users.noreply.github.com>  Wed, 09 Dec 2026 00:00:00 +0000
+
 python-avito-sdk (0.4.13-1) unstable; urgency=medium
 
   * Add toggleable emoji icons (tg_show_emojis / --tg-no-emojis / GUI checkbox)

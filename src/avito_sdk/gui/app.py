@@ -293,6 +293,39 @@ def _tg_photo_count_from_label(label: str) -> int:
     return max(1, min(10, int(digits))) if digits else 1
 
 
+def get_monitoring_controls_state(is_running: bool, has_started_once: bool = False) -> Dict[str, str]:
+    """Return synchronized labels and colors for the unified Start/Pause monitoring controls."""
+    if is_running:
+        return {
+            "main_text": "⏸ ПАУЗА (ОСТАНОВИТЬ)",
+            "top_text": "⏸ Пауза",
+            "fg_color": "#dc2626",
+            "hover_color": "#b91c1c",
+            "status_text": "● МОНИТОРИНГ АКТИВЕН",
+            "status_fg": "#38bdf8",
+            "status_bg": "#0369a1",
+        }
+    if has_started_once:
+        return {
+            "main_text": "▶ ПРОДОЛЖИТЬ МОНИТОРИНГ",
+            "top_text": "▶ Продолжить",
+            "fg_color": "#16a34a",
+            "hover_color": "#15803d",
+            "status_text": "⏸ НА ПАУЗЕ",
+            "status_fg": "#fbbf24",
+            "status_bg": "#78350f",
+        }
+    return {
+        "main_text": "▶ ЗАПУСТИТЬ МОНИТОРИНГ",
+        "top_text": "▶ Запустить",
+        "fg_color": "#16a34a",
+        "hover_color": "#15803d",
+        "status_text": "● ГОТОВ К РАБОТЕ",
+        "status_fg": "#22c55e",
+        "status_bg": "#064e3b",
+    }
+
+
 class AvitoGUIApp:
     """Main desktop application window built on CustomTkinter."""
 
@@ -351,6 +384,7 @@ class AvitoGUIApp:
         self.config = GUIConfig.load()
         self.worker_thread: Optional[threading.Thread] = None
         self.is_running = False
+        self._has_started_once = False
         self.stop_event = threading.Event()
         self.log_queue: queue.Queue[str] = queue.Queue()
         self.item_queue: queue.Queue[Item] = queue.Queue()
@@ -478,6 +512,19 @@ class AvitoGUIApp:
             text_color="#cbd5e1",
         )
         self.lbl_stats_checks.pack(side="left", padx=20, pady=4)
+
+        self.btn_top_toggle = ctk.CTkButton(
+            stats_strip,
+            text="▶ Запустить",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            fg_color="#16a34a",
+            hover_color="#15803d",
+            width=150,
+            height=28,
+            corner_radius=6,
+            command=self.toggle_monitoring,
+        )
+        self.btn_top_toggle.pack(side="right", padx=(8, 16), pady=4)
 
         # Main Tabview
         self.tabview = ctk.CTkTabview(self.root, corner_radius=10, fg_color="#1e293b")
@@ -647,29 +694,18 @@ class AvitoGUIApp:
         self.chk_tg_notify.select()
         self.chk_tg_notify.pack(anchor="w", padx=16, pady=5)
 
-        # Action Buttons
-        self.btn_start = ctk.CTkButton(
+        # Unified 2-in-1 Launch / Pause Action Button
+        self.btn_toggle_monitor = ctk.CTkButton(
             col_right,
             text="▶ ЗАПУСТИТЬ МОНИТОРИНГ",
             font=ctk.CTkFont(size=14, weight="bold"),
             fg_color="#16a34a",
             hover_color="#15803d",
-            height=44,
-            command=self.start_monitoring,
+            height=46,
+            command=self.toggle_monitoring,
         )
-        self.btn_start.pack(fill="x", padx=16, pady=(16, 8))
-
-        self.btn_stop = ctk.CTkButton(
-            col_right,
-            text="⏹ ОСТАНОВИТЬ",
-            font=ctk.CTkFont(size=14, weight="bold"),
-            fg_color="#dc2626",
-            hover_color="#b91c1c",
-            height=38,
-            state="disabled",
-            command=self.stop_monitoring,
-        )
-        self.btn_stop.pack(fill="x", padx=16, pady=(0, 8))
+        self.btn_toggle_monitor.pack(fill="x", padx=16, pady=(18, 10))
+        self.btn_start = self.btn_toggle_monitor
 
         self.btn_reset_history = ctk.CTkButton(
             col_right,
@@ -1530,6 +1566,37 @@ class AvitoGUIApp:
 
     # ------------------ Monitoring Engine ------------------
 
+    def _sync_monitoring_controls(self) -> None:
+        spec = get_monitoring_controls_state(
+            self.is_running,
+            getattr(self, "_has_started_once", False),
+        )
+        for btn_attr, text_key in (
+            ("btn_toggle_monitor", "main_text"),
+            ("btn_top_toggle", "top_text"),
+        ):
+            btn = getattr(self, btn_attr, None)
+            if btn is not None:
+                btn.configure(
+                    text=spec[text_key],
+                    fg_color=spec["fg_color"],
+                    hover_color=spec["hover_color"],
+                )
+        pill = getattr(self, "status_pill", None)
+        if pill is not None:
+            pill.configure(
+                text=spec["status_text"],
+                text_color=spec["status_fg"],
+                fg_color=spec["status_bg"],
+            )
+
+    def toggle_monitoring(self) -> None:
+        """Toggle between starting/resuming and pausing the monitoring engine."""
+        if self.is_running:
+            self.stop_monitoring()
+        else:
+            self.start_monitoring()
+
     def start_monitoring(self) -> None:
         if self.is_running:
             return
@@ -1540,17 +1607,21 @@ class AvitoGUIApp:
             self.log("Ошибка: не указаны ссылки для мониторинга!")
             return
 
+        was_started = bool(getattr(self, "_has_started_once", False))
+        run_stop_event = threading.Event()
+        self.stop_event = run_stop_event
         self.is_running = True
-        self.stop_event.clear()
+        self._has_started_once = True
+        self._sync_monitoring_controls()
 
-        self.btn_start.configure(state="disabled")
-        self.btn_stop.configure(state="normal")
-        self.status_pill.configure(text="● МОНИТОРИНГ АКТИВЕН", text_color="#38bdf8", fg_color="#0369a1")
-
-        self.log("=== ЗАПУСК ЦИКЛА МОНИТОРИНГА ===")
+        self.log("=== ПРОДОЛЖЕНИЕ МОНИТОРИНГА ===" if was_started else "=== ЗАПУСК ЦИКЛА МОНИТОРИНГА ===")
         self.log(f"Интервал: {self.config.interval_sec} сек. Ссылок в работе: {len(self.config.urls)}")
 
-        self.worker_thread = threading.Thread(target=self._monitoring_loop, daemon=True)
+        self.worker_thread = threading.Thread(
+            target=self._monitoring_loop,
+            args=(run_stop_event,),
+            daemon=True,
+        )
         self.worker_thread.start()
 
     def stop_monitoring(self) -> None:
@@ -1559,13 +1630,11 @@ class AvitoGUIApp:
 
         self.is_running = False
         self.stop_event.set()
+        self._sync_monitoring_controls()
+        self.log("=== МОНИТОРИНГ НА ПАУЗЕ (ОСТАНОВЛЕН ПОЛЬЗОВАТЕЛЕМ) ===")
 
-        self.btn_start.configure(state="normal")
-        self.btn_stop.configure(state="disabled")
-        self.status_pill.configure(text="● ОСТАНОВЛЕН", text_color="#94a3b8", fg_color="#334155")
-        self.log("=== МОНИТОРИНГ ОСТАНОВЛЕН ПОЛЬЗОВАТЕЛЕМ ===")
-
-    def _monitoring_loop(self) -> None:
+    def _monitoring_loop(self, stop_event: Optional[threading.Event] = None) -> None:
+        active_stop = stop_event or self.stop_event
         client = None
         notifier = None
         spfa_provider = None
@@ -1641,11 +1710,11 @@ class AvitoGUIApp:
             has_rotation = bool(client and client.transport.proxy_change_url)
             waf_cycle_streak = 0
 
-            while not self.stop_event.is_set():
+            while not active_stop.is_set():
                 cycle_waf_errors = 0
                 cycle_successes = 0
                 for idx, url in enumerate(self.config.urls):
-                    if self.stop_event.is_set():
+                    if active_stop.is_set():
                         break
 
                     had_waf_or_empty = False
@@ -1735,10 +1804,10 @@ class AvitoGUIApp:
                     )
                     if is_last_url and not had_waf_or_empty:
                         url_pause = 0.0
-                    if url_pause > 0 and self.stop_event.wait(timeout=url_pause):
+                    if url_pause > 0 and active_stop.wait(timeout=url_pause):
                         break
 
-                if self.stop_event.is_set():
+                if active_stop.is_set():
                     break
 
                 if cycle_successes > 0:
@@ -1757,7 +1826,7 @@ class AvitoGUIApp:
                     )
                 else:
                     self.log(f"Пауза перед следующей проверкой: {sleep_time:.1f} сек.")
-                self.stop_event.wait(timeout=sleep_time)
+                active_stop.wait(timeout=sleep_time)
 
         except Exception as e:
             self.log(f"Фатальная ошибка в цикле мониторинга: {e}")
@@ -1765,6 +1834,17 @@ class AvitoGUIApp:
             if client:
                 try:
                     client.close()
+                except Exception:
+                    pass
+            if tracker:
+                try:
+                    tracker.close()
+                except Exception:
+                    pass
+            if self.stop_event is active_stop and self.is_running:
+                self.is_running = False
+                try:
+                    self.root.after(0, self._sync_monitoring_controls)
                 except Exception:
                     pass
 

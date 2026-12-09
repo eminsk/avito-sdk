@@ -6,7 +6,7 @@
   <b>Высокопроизводительный парсер Avito, автономный Desktop GUI (Windows .exe), интерактивный Telegram-бот, мониторинг цен, CLI и MCP-сервер.</b>
 </p>
 
-[![Релиз](https://img.shields.io/badge/релиз-v0.4.13-0969da.svg?style=flat&logo=github)](https://github.com/eminsk/avito-sdk/releases/tag/v0.4.13)
+[![Релиз](https://img.shields.io/badge/релиз-v0.4.14-0969da.svg?style=flat&logo=github)](https://github.com/eminsk/avito-sdk/releases/tag/v0.4.14)
 [![Документация RU/EN](https://img.shields.io/badge/Документация-RU_%2F_EN-00f0ff.svg?style=flat&logo=readthedocs&logoColor=white)](https://eminsk.github.io/avito-sdk.html)
 [![Glama MCP Server](https://glama.ai/mcp/servers/eminsk/avito-sdk/badges/score.svg)](https://glama.ai/mcp/servers/eminsk/avito-sdk)
 [![Бесплатный тест прокси 3 часа](https://img.shields.io/badge/Прокси_без_VPN-Тест_3_часа_бесплатно-00C853?style=flat&logo=cloudflare&logoColor=white)](https://mobileproxy.rent/user.html?free&p=279117)
@@ -14,7 +14,7 @@
 [![Скачивания PyPI](https://img.shields.io/pypi/dm/avito-sdk.svg?style=flat&logo=pypi)](https://pypi.org/project/avito-sdk/)
 [![Python](https://img.shields.io/badge/python-3.8%20--%203.16+%20%7C%20PyPy%20%7C%20No--GIL-3776AB.svg?style=flat&logo=python&logoColor=white)](https://pypi.org/project/avito-sdk/)
 [![uv](https://img.shields.io/badge/uv-package%20manager-DE5FE9.svg?style=flat)](https://github.com/astral-sh/uv)
-[![Тесты](https://img.shields.io/badge/pytest-122%20passed-2ea44f.svg?style=flat&logo=pytest&logoColor=white)](https://github.com/eminsk/avito-sdk/tree/main/tests)
+[![Тесты](https://img.shields.io/badge/pytest-123%20passed-2ea44f.svg?style=flat&logo=pytest&logoColor=white)](https://github.com/eminsk/avito-sdk/tree/main/tests)
 [![Desktop GUI](https://img.shields.io/badge/Desktop%20GUI-Windows%20.exe%20%7C%20CustomTkinter-blueviolet.svg?style=flat)](https://github.com/eminsk/avito-sdk#desktop-gui)
 [![MCP](https://img.shields.io/badge/MCP-3%20инструмента%20JSON--RPC%202.0-00C853.svg?style=flat)](https://github.com/eminsk/avito-sdk#mcp-server-for-ai-agents)
 [![Telegram Канал](https://img.shields.io/badge/Telegram_Канал-@avito__sdk__pro-26A5E4?style=flat&logo=telegram&logoColor=white)](https://t.me/avito_sdk_pro)
@@ -132,8 +132,10 @@ conda install -c conda-forge avito-sdk
 
 ---
 
-## 🌟 Что нового в версиях 0.4.7 – 0.4.13
+## 🌟 Что нового в версиях 0.4.7 – 0.4.14
 
+- ⏯️ **Единая кнопка «Запуск / Пауза / Продолжить» на всех вкладках GUI (`v0.4.14`)**:
+  - Вместо двух отдельных кнопок запуска и остановки теперь используется одна взаимозаменяемая кнопка (`▶ ЗАПУСТИТЬ МОНИТОРИНГ` ↔ `⏸ ПАУЗА (ОСТАНОВИТЬ)` ↔ `▶ ПРОДОЛЖИТЬ МОНИТОРИНГ`), а её компактный синхронизированный дубль (`▶ Запустить` ↔ `⏸ Пауза` ↔ `▶ Продолжить`) всегда закреплён в верхней панели над вкладками — остановить или возобновить парсинг можно прямо из «Живой ленты», «Прокси», «Telegram» или «Журнала событий» без переключения вкладок.
 - 🎛️ **Настройка оформления карточек и отключение эмодзи (`v0.4.13`)**:
   - На вкладке **Telegram** в Desktop GUI (а также через `tg_show_emojis = false` в `config.toml`/`gui_config.json`, параметр `show_emojis=False` в SDK и флаг `--tg-no-emojis` в CLI) можно одной галочкой отключить эмодзи-значки (`📍`, `📝`, `📌`, `📋`, `🔗` и др.) — карточки в Telegram, VK и Живой ленте GUI переводятся в строгий текстовый вид без визуального шума.
   - Там же в GUI вынесены отдельные переключатели **«Показывать характеристики товара»** (`tg_include_params`) и **«Показывать текст описания»** (`tg_include_description`) с полным переносом на Linux VPS.

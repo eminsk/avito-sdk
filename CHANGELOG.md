@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.14] - 2026-12-09
+
+### Improved
+- **Desktop GUI Unified Launch / Pause Control (`gui/app.py`)**:
+  - Replaced the separate Start and Stop buttons inside the Monitoring tab with a single mutually-interchangeable toggle button (`▶ ЗАПУСТИТЬ МОНИТОРИНГ` → `⏸ ПАУЗА (ОСТАНОВИТЬ)` → `▶ ПРОДОЛЖИТЬ МОНИТОРИНГ`).
+  - Added a synchronized always-visible Launch/Pause button in the top stats bar (`btn_top_toggle`) so users can pause or resume parsing from any tab (Live Feed, Proxy, Telegram, Event Log) without switching back to the Monitoring tab.
+  - Added isolated per-run `threading.Event` instances and clean SQLite tracker closure across rapid Pause/Resume toggles.
+
 ## [0.4.13] - 2026-12-05
 
 ### Added
