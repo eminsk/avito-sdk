@@ -14,7 +14,7 @@ body:
     attributes:
       label: "Версия / Режим запуска (Component)"
       options:
-        - "Windows Desktop GUI (AvitoSDK_Pro.exe v0.4.4)"
+        - "Windows Desktop GUI (AvitoSDK_Pro.exe v0.4.14)"
         - "Python SDK / CLI (avito-sdk)"
         - "MCP Server (avito-mcp)"
     validations:
@@ -24,7 +24,7 @@ body:
     id: os_python
     attributes:
       label: "ОС и версия Python / Сборки"
-      placeholder: "Windows 11 / AvitoSDK_Pro v0.4.4 или Python 3.12"
+      placeholder: "Windows 11 / AvitoSDK_Pro v0.4.14 или Python 3.12"
     validations:
       required: true
 
